@@ -233,15 +233,17 @@ async def run_worker(master_url: str, worker_id: str, concurrency: int = 500, ba
                 "results": findings,
             }
 
-            try:
-                async with master_session.post(submit_url, json=submit_payload, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                    if resp.status != 200:
-                        print(f"[-] Warning: Master rejected submit ({resp.status}): {await resp.text()}")
-                    else:
-                        sub_data = await resp.json()
-                        print(f"[*] Batch #{lease_id} committed to master DB: {sub_data.get('committed', 0)} rows.")
-            except Exception as e:
-                print(f"[-] Error submitting results to master: {e}")
+            while not stop_event.is_set():
+                try:
+                    async with master_session.post(submit_url, json=submit_payload, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                        if resp.status == 200:
+                            sub_data = await resp.json()
+                            print(f"[*] Batch #{lease_id} committed: {sub_data.get('committed', 0)} rows.", flush=True)
+                            break
+                        print(f"[-] Submit returned {resp.status}; retaining batch for retry", flush=True)
+                except Exception as e:
+                    print(f"[-] Submit failed: {type(e).__name__}; retaining batch for retry", flush=True)
+                await asyncio.sleep(5)
 
     print(f"[*] Worker {worker_id} stopped cleanly. Total scanned: {total_scanned:,}, Total WP: {total_wp:,}")
 

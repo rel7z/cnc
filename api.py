@@ -114,6 +114,14 @@ def save_scanner_config(config_path: Path, config: dict):
 
 def init_cluster_tables(db):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS scan_progress (
+            url TEXT PRIMARY KEY,
+            status_code INTEGER,
+            has_wordpress INTEGER DEFAULT 0,
+            evidence TEXT DEFAULT '[]',
+            scanned_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS scan_progress_wp ON scan_progress(has_wordpress);
         CREATE TABLE IF NOT EXISTS cluster_leases (
             lease_id INTEGER PRIMARY KEY AUTOINCREMENT,
             worker_id TEXT NOT NULL,
@@ -516,7 +524,7 @@ def trigger_dataset_download(database_path: Path, dataset_id: str = "humbleworth
 
 
 def trigger_dataset_ingestion(database_path: Path, dataset_id: str = "humbleworth/registered-domains", limit: int = None, batch_size: int = 50000) -> dict:
-    from dataset_tool import ingest_dataset_stream, DATASET_REGISTRY
+    from dataset_tool import DATASET_REGISTRY
     root, data_dir, _, _ = get_recovery_paths(database_path)
     data_dir.mkdir(parents=True, exist_ok=True)
     datasets_dir = root / "datasets" if (root / "datasets").exists() else data_dir.parent / "datasets"
@@ -529,44 +537,31 @@ def trigger_dataset_ingestion(database_path: Path, dataset_id: str = "humblewort
     if not dataset_file or not dataset_file.exists():
         return {"success": False, "status": "error", "message": f"Dataset file not found in {datasets_dir}. Download it first."}
 
-    lock_file = data_dir / "dataset-ingest.lock"
+    if dataset_id not in DATASET_REGISTRY or batch_size < 1 or (limit is not None and limit < 1):
+        return {"success": False, "status": "error", "message": "Invalid dataset or import settings"}
+    if dataset_file.suffix == ".gz":
+        return {"success": False, "status": "error", "message": "Extract the dataset before resumable ingestion"}
+    progress_file = data_dir / "dataset-ingest-status.json"
+    lock_fd = progress_file.with_suffix('.lock').open('a+')
     try:
-        lock_fd = lock_file.open("a+")
         fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        lock_fd.close()
         return {"success": True, "status": "running", "message": "Dataset ingestion is already in progress"}
-
-    progress_file = data_dir / "dataset-ingest-status.json"
-
-    def run_ingest():
-        try:
-            ingest_dataset_stream(
-                dataset_file=dataset_file,
-                database_path=database_path,
-                source_label=meta.get("source", "humbleworth:registered-domains"),
-                limit=limit,
-                batch_size=batch_size,
-                progress_file=progress_file,
-            )
-        except Exception as e:
-            if progress_file.exists():
-                try:
-                    p_data = json.loads(progress_file.read_text())
-                    p_data.update({"status": "failed", "error": str(e), "failed_at": datetime.now(timezone.utc).isoformat()})
-                    progress_file.write_text(json.dumps(p_data, indent=2))
-                except Exception:
-                    pass
-        finally:
-            _stats_cache.clear()
-            try:
-                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
-                lock_fd.close()
-            except Exception:
-                pass
-
-    thread = threading.Thread(target=run_ingest, daemon=True)
-    thread.start()
-    return {"success": True, "status": "started", "message": f"Ingestion for {dataset_id} started in background"}
+    command = [sys.executable, str(Path(__file__).with_name('dataset_job.py')),
+               str(dataset_file), '--database', str(database_path), '--source', meta['source'],
+               '--progress', str(progress_file), '--batch-size', str(batch_size),
+               '--lock-fd', str(lock_fd.fileno())]
+    if limit is not None:
+        command += ['--limit', str(limit)]
+    try:
+        with (data_dir / 'dataset-ingest.log').open('ab') as log:
+            child = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True,
+                                     pass_fds=(lock_fd.fileno(),))
+        return {"success": True, "status": "started", "pid": child.pid,
+                "message": "Resumable dataset worker started"}
+    finally:
+        lock_fd.close()
 
 
 
@@ -1268,14 +1263,15 @@ def handler(database, key):
                     self.reply(409, {'error': str(error)})
                 return
 
-            # Old worker processes may finish submissions, but cannot compete
-            # with the migrated CNC executor for new work.
+            # Old legacy probes without worker identity may finish draining,
+            # but active cluster swarm nodes with worker_id receive fresh work.
+            if (database.parent / 'discovery/cutover.json').exists() and not data.get('worker_id') and parsed.path == '/api/v1/cluster/lease':
+                self.reply(200, {'lease_id': 0, 'urls': [], 'owner': 'internet-map', 'executor': 'cnc', 'legacy_draining': True})
+                return
+
             if (database.parent / 'discovery/cutover.json').exists():
-                if parsed.path == '/api/v1/cluster/lease':
-                    self.reply(200, {'lease_id': 0, 'urls': [], 'owner': 'internet-map', 'executor': 'cnc', 'legacy_draining': True})
-                    return
-                start = parsed.path in ('/api/v1/cluster/start', '/api/v1/scanner/start') or (parsed.path in ('/api/v1/scanner', '/api/v1/scanner/status') and data.get('action') == 'start')
-                stop = parsed.path in ('/api/v1/cluster/stop', '/api/v1/scanner/stop') or (parsed.path in ('/api/v1/scanner', '/api/v1/scanner/status') and data.get('action') == 'stop')
+                start = parsed.path in ('/api/v1/scanner/start',) or (parsed.path in ('/api/v1/scanner', '/api/v1/scanner/status') and data.get('action') == 'start')
+                stop = parsed.path in ('/api/v1/scanner/stop',) or (parsed.path in ('/api/v1/scanner', '/api/v1/scanner/status') and data.get('action') == 'stop')
                 if start or stop:
                     try:
                         result = discovery_service(database).control('resume' if start else 'pause')
@@ -1446,6 +1442,7 @@ def handler(database, key):
                 with sqlite3.connect(database, timeout=30.0) as db_rw:
                     db_rw.execute("PRAGMA busy_timeout = 30000")
                     init_cluster_tables(db_rw)
+                    db_rw.execute("BEGIN IMMEDIATE")
 
                     expired_row = db_rw.execute("""
                         SELECT lease_id, start_url, end_url, batch_size FROM cluster_leases
@@ -1480,7 +1477,7 @@ def handler(database, key):
                             "SELECT url FROM sites WHERE url > ? ORDER BY url LIMIT ?",
                             (last_cursor, capacity),
                         ).fetchall()
-                        if not rows and last_cursor != "":
+                        if not rows:
                             rows = db_rw.execute("SELECT url FROM sites ORDER BY url LIMIT ?", (capacity,)).fetchall()
 
                         urls = [r[0] for r in rows]

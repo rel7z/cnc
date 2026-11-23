@@ -314,3 +314,38 @@ class APITests(unittest.TestCase):
         self.assertFalse(err_res['success'])
         self.assertIn('Dataset file not found', err_res['message'])
 
+    def test_cluster_swarm_api(self):
+        # 1. Test lease endpoint with active worker
+        status, lease_res = self.request('/api/v1/cluster/lease', method='POST', body={
+            'worker_id': 'test-node-1',
+            'capacity': 10
+        })
+        self.assertEqual(status, 200)
+        self.assertIn('lease_id', lease_res)
+        self.assertIn('urls', lease_res)
+        self.assertGreater(len(lease_res['urls']), 0)
+        lease_id = lease_res['lease_id']
+        leased_url = lease_res['urls'][0]
+
+        # 2. Test submit endpoint
+        status, submit_res = self.request('/api/v1/cluster/submit', method='POST', body={
+            'lease_id': lease_id,
+            'worker_id': 'test-node-1',
+            'speed': 450.5,
+            'results': [
+                {'url': leased_url, 'status_code': 200, 'has_wp': 1, 'evidence': ['wp-content/themes/twentytwenty']}
+            ]
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(submit_res['success'])
+        self.assertEqual(submit_res['committed'], 1)
+        self.assertEqual(submit_res['wp_found'], 1)
+
+        # 3. Test cluster nodes telemetry
+        status, nodes_res = self.request('/api/v1/cluster/nodes')
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(nodes_res['active_nodes'], 1)
+        self.assertGreater(nodes_res['cluster_speed'], 0)
+        self.assertGreaterEqual(nodes_res['cluster_scanned'], 1)
+        self.assertGreaterEqual(nodes_res['cluster_wp'], 1)
+
