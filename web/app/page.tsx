@@ -236,7 +236,7 @@ const WORKER_SPECS = [
 ];
 
 export default function Page() {
-  const [activeTab, setActiveTab] = useState<"intel" | "scanner" | "catalog" | "database">("intel");
+  const [activeTab, setActiveTab] = useState<"intel" | "scanner" | "catalog" | "database">("scanner");
 
   // Distributed Cluster Swarm State
   const [clusterStatus, setClusterStatus] = useState<ClusterStatus | null>(null);
@@ -1112,7 +1112,7 @@ export default function Page() {
     if (src.startsWith("cluster-worker")) return { label: "Swarm Worker", cls: "worker", type: "worker" };
     if (src.startsWith("czds-") || src.endsWith(".zone")) return { label: "Zone File", cls: "zone", type: "zone" };
     if (src.startsWith("cnc:verified-discovery")) return { label: "Verified Discovery", cls: "discovery", type: "discovery" };
-    if (src.startsWith("internet-map:cnc-generator")) return { label: "CNC Generator", cls: "generator", type: "generator" };
+    if (src.startsWith("internet-map:cnc-generator")) return { label: "Verified Discovery", cls: "generator", type: "generator" };
     if (src.startsWith("wordpress-scanner")) return { label: "WP Crawler", cls: "discovery", type: "discovery" };
     return { label: "Dataset", cls: "custom", type: "custom" };
   };
@@ -1231,7 +1231,7 @@ export default function Page() {
             onClick={() => setActiveTab("scanner")}
           >
             <span style={{ opacity: 0.6, fontSize: 11, fontFamily: "var(--font-mono)" }}>02 //</span>
-            🛰️ Swarm Fleet &amp; Scanner
+            🛰️ WordPress Scanner
             {(clusterStatus?.active_nodes ?? 0) > 0 ? (
               <span className="tab-badge" style={{ background: "rgba(16, 185, 129, 0.15)", color: "#34d399", borderColor: "rgba(16, 185, 129, 0.3)" }}>
                 {clusterStatus?.active_nodes} Nodes ({(clusterStatus?.cluster_speed ?? 0).toFixed(0)} req/s)
@@ -3309,7 +3309,7 @@ export default function Page() {
                     <span>Automated Observation Link</span>
                   </div>
                   <div className="db-recovery-item">
-                    <span>Discovery Generator:</span>
+                    <span>Catalog Scan Pipeline:</span>
                     <span style={{ color: "#10b981" }}>Cluster Leases Enabled</span>
                   </div>
                 </div>
@@ -3366,7 +3366,7 @@ export default function Page() {
                     className={dbCategoryFilter === "generator" ? "primary" : "secondary"}
                     style={{ fontSize: 12, padding: "6px 12px" }}
                   >
-                    ⚡ Generator ({dbSources.filter((s) => getSourceCategory(s.source).type === "generator").length})
+                    ⚡ Discovery Results ({dbSources.filter((s) => getSourceCategory(s.source).type === "generator").length})
                   </button>
                   <button
                     type="button"
