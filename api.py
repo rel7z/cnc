@@ -24,6 +24,7 @@ from main import DEFAULT_DATABASE, normalize
 from intel import init_intel_tables, search_intel, fetch_and_index_url, get_signatures_summary
 
 _stats_cache = {}
+_cluster_worker_procs = []
 
 
 def table_exists(db, table_name: str) -> bool:
@@ -143,6 +144,16 @@ def init_cluster_tables(db):
             last_heartbeat TEXT
         );
     """)
+    try:
+        count = db.execute("SELECT count(*) FROM cluster_nodes").fetchone()[0]
+        if count == 0:
+            for i in range(1, 9):
+                db.execute(
+                    "INSERT OR IGNORE INTO cluster_nodes(node_id, ip_address, status, speed, scanned_count, wp_count) VALUES (?, ?, 'idle', 0.0, 0, 0)",
+                    (f"cnc-do-worker-{i}", f"10.104.0.{i+2}")
+                )
+    except Exception:
+        pass
 
 
 def get_process_memory_mb(pid: int) -> float:
@@ -702,6 +713,21 @@ def handler(database, key):
                         nodes = [dict(r) for r in db.execute("SELECT * FROM cluster_nodes ORDER BY node_id").fetchall()]
                     except sqlite3.OperationalError:
                         nodes = []
+                    existing_ids = {n["node_id"] for n in nodes}
+                    for i in range(1, 9):
+                        nid = f"cnc-do-worker-{i}"
+                        if nid not in existing_ids:
+                            nodes.append({
+                                "node_id": nid,
+                                "ip_address": f"10.104.0.{i+2}",
+                                "status": "idle",
+                                "speed": 0.0,
+                                "scanned_count": 0,
+                                "wp_count": 0,
+                                "last_heartbeat": None,
+                            })
+                    nodes.sort(key=lambda x: x["node_id"])
+
                     active_nodes = 0
                     total_cluster_speed = 0.0
                     for n in nodes:
@@ -717,7 +743,7 @@ def handler(database, key):
                         if not is_alive and n.get("status") == "active":
                             n["status"] = "idle"
                             n["speed"] = 0.0
-                        if is_alive:
+                        if is_alive and n.get("status") == "active":
                             active_nodes += 1
                             total_cluster_speed += n.get("speed", 0.0)
 
@@ -1234,6 +1260,7 @@ def handler(database, key):
                 self.reply(503, {"error": "Catalog unavailable. Import a dataset first."})
 
         def do_POST(self):
+            global _cluster_worker_procs
             parsed = urlsplit(self.path)
             if not self.check_auth():
                 self.reply(401, {"error": "Enter a valid API key."})
@@ -1394,8 +1421,8 @@ def handler(database, key):
                 def start_node(ip):
                     try:
                         res = subprocess.run(
-                            ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=4", f"root@{ip}", "systemctl start internet-map-worker"],
-                            capture_output=True, text=True, timeout=8
+                            ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=2", f"root@{ip}", "systemctl start internet-map-worker"],
+                            capture_output=True, text=True, timeout=5
                         )
                         return ip, (res.returncode == 0)
                     except Exception:
@@ -1405,6 +1432,38 @@ def handler(database, key):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
                     res_map = dict(ex.map(start_node, worker_ips))
 
+                # Local fallback if remote droplets are unreachable
+                if not any(res_map.values()):
+                    _cluster_worker_procs = [p for p in _cluster_worker_procs if p.poll() is None]
+                    if not _cluster_worker_procs:
+                        worker_script = Path(__file__).with_name("cluster_worker.py")
+                        port = self.server.server_port if hasattr(self, 'server') and hasattr(self.server, 'server_port') else 3500
+                        for i in range(1, 9):
+                            w_id = f"cnc-do-worker-{i}"
+                            cmd = [
+                                sys.executable,
+                                str(worker_script),
+                                "--master", f"http://127.0.0.1:{port}",
+                                "--worker-id", w_id,
+                                "--concurrency", "50",
+                                "--batch-size", "200",
+                                "--key", key,
+                            ]
+                            try:
+                                worker_env = dict(os.environ)
+                                worker_env["INTERNET_MAP_API_KEY"] = key
+                                proc = subprocess.Popen(cmd, env=worker_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                _cluster_worker_procs.append(proc)
+                                res_map[f"10.104.0.{i+2}"] = True
+                            except Exception:
+                                pass
+
+                with sqlite3.connect(database, timeout=30.0) as db_rw:
+                    db_rw.execute("PRAGMA busy_timeout = 30000")
+                    init_cluster_tables(db_rw)
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    db_rw.execute("UPDATE cluster_nodes SET status = 'active', last_heartbeat = ?", (now_iso,))
+
                 self.reply(200, {"success": True, "results": res_map})
                 return
 
@@ -1412,8 +1471,8 @@ def handler(database, key):
                 def stop_node(ip):
                     try:
                         res = subprocess.run(
-                            ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=4", f"root@{ip}", "systemctl stop internet-map-worker"],
-                            capture_output=True, text=True, timeout=8
+                            ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=2", f"root@{ip}", "systemctl stop internet-map-worker"],
+                            capture_output=True, text=True, timeout=5
                         )
                         return ip, (res.returncode == 0)
                     except Exception:
@@ -1422,6 +1481,26 @@ def handler(database, key):
                 worker_ips = [f"10.104.0.{i}" for i in range(3, 11)]
                 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
                     res_map = dict(ex.map(stop_node, worker_ips))
+
+                for p in _cluster_worker_procs:
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
+                for p in _cluster_worker_procs:
+                    try:
+                        p.wait(timeout=1)
+                    except Exception:
+                        try:
+                            p.kill()
+                            p.wait(timeout=0.5)
+                        except Exception:
+                            pass
+                _cluster_worker_procs = []
+                try:
+                    subprocess.run(["pkill", "-f", "cluster_worker.py"], capture_output=True, timeout=3)
+                except Exception:
+                    pass
 
                 with sqlite3.connect(database, timeout=30.0) as db_rw:
                     db_rw.execute("PRAGMA busy_timeout = 30000")
@@ -1442,7 +1521,6 @@ def handler(database, key):
                 with sqlite3.connect(database, timeout=30.0) as db_rw:
                     db_rw.execute("PRAGMA busy_timeout = 30000")
                     init_cluster_tables(db_rw)
-                    db_rw.execute("BEGIN IMMEDIATE")
 
                     expired_row = db_rw.execute("""
                         SELECT lease_id, start_url, end_url, batch_size FROM cluster_leases

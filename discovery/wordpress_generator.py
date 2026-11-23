@@ -1417,7 +1417,12 @@ def dispatch_shards(api, args, state):
         and w.get("resources", {}).get("cpu_percent", 0) <= 90
     )) for w in eligible)
     with closing(connect(state)) as db:
-        inflight = db.execute("SELECT count(*) FROM shard_leases WHERE launched=1").fetchone()[0]
+        # Completed jobs awaiting reconciliation no longer consume execution slots.
+        # Worker-advertised free slots still bound dispatch while receipts import.
+        active_ids = {job['id'] for job in jobs
+                      if job.get('status') not in ('completed', 'completed_with_errors', 'failed', 'cancelled')}
+        inflight = sum('enum_fresh_' + batch in active_ids for batch, in
+                       db.execute("SELECT batch FROM shard_leases WHERE launched=1"))
         free = max(0, min(available, reserve - inflight))
         if free:
             ready = db.execute("SELECT count(*) FROM shard_leases WHERE launched=0").fetchone()[0]

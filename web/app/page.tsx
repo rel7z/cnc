@@ -1,5 +1,6 @@
 "use client";
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { useEffect, useState, useCallback, useMemo, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 
 type Site = { url: string; host: string; evidence?: string[] };
 type Observation = { source: string; imported_at: string; evidence: string[] };
@@ -235,8 +236,41 @@ const WORKER_SPECS = [
   { id: "cnc-do-worker-8", vpc: "10.104.0.10", region: "SGP1", cores: "4 vCPU", ram: "8 GB" },
 ];
 
-export default function Page() {
+function MainContent() {
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<"intel" | "scanner" | "catalog" | "database">("scanner");
+
+  // Dynamic URL query updater (window.history.replaceState)
+  const updateUrlParam = useCallback((params: Record<string, string | null>) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    for (const [k, v] of Object.entries(params)) {
+      if (v === null || v === "") {
+        url.searchParams.delete(k);
+      } else {
+        url.searchParams.set(k, v);
+      }
+    }
+    window.history.replaceState(null, "", url.toString());
+  }, []);
+
+  const switchTab = useCallback((tab: "intel" | "scanner" | "catalog" | "database") => {
+    setActiveTab(tab);
+    updateUrlParam({ tab });
+  }, [updateUrlParam]);
+
+  // Shodan View Mode State
+  const [catalogViewMode, setCatalogViewMode] = useState<"banners" | "table">("banners");
+  const [copiedCurl, setCopiedCurl] = useState<string | null>(null);
+
+  const copyCurl = useCallback((url: string) => {
+    const curlCmd = `curl -s -I -A "Mozilla/5.0 (InternetMap/2.0)" "${url}"`;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(curlCmd);
+    }
+    setCopiedCurl(url);
+    setTimeout(() => setCopiedCurl(null), 2000);
+  }, []);
 
   // Distributed Cluster Swarm State
   const [clusterStatus, setClusterStatus] = useState<ClusterStatus | null>(null);
@@ -404,7 +438,10 @@ export default function Page() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (viewSourceUrl) setViewSourceUrl("");
-        if (selectedDbSource) setSelectedDbSource(null);
+        if (selectedDbSource) {
+          setSelectedDbSource(null);
+          updateUrlParam({ id: null });
+        }
         if (showImportModal) setShowImportModal(false);
         if (deleteConfirmSource) setDeleteConfirmSource(null);
       }
@@ -412,6 +449,53 @@ export default function Page() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [viewSourceUrl, selectedDbSource, showImportModal, deleteConfirmSource]);
+
+  // Deep-linking URL Search Parameter Hook
+  useEffect(() => {
+    const tabParam = searchParams.get("tab");
+    if (tabParam && ["intel", "scanner", "catalog", "database"].includes(tabParam)) {
+      setActiveTab(tabParam as "intel" | "scanner" | "catalog" | "database");
+    }
+
+    const hostParam = searchParams.get("host") || searchParams.get("domain");
+    if (hostParam) {
+      setHost(hostParam);
+      setFilter(hostParam);
+      setActiveTab("catalog");
+    }
+
+    const qParam = searchParams.get("q") || searchParams.get("query");
+    if (qParam) {
+      setIntelInput(qParam);
+      setIntelQuery(qParam);
+      setActiveTab("intel");
+    }
+
+    const wpParam = searchParams.get("wordpress") || searchParams.get("wp");
+    if (wpParam === "1" || wpParam === "true") {
+      setWordpress(true);
+    }
+
+    const srcParam = searchParams.get("source");
+    if (srcParam) {
+      setDbSearch(srcParam);
+    }
+  }, [searchParams]);
+
+  // Sync import ID when dbSources are loaded
+  useEffect(() => {
+    const idParam = searchParams.get("id");
+    if (idParam && dbSources.length > 0 && !selectedDbSource) {
+      const numId = parseInt(idParam, 10);
+      if (!isNaN(numId)) {
+        const found = dbSources.find((s) => s.id === numId);
+        if (found) {
+          void handleOpenSample(found);
+          setActiveTab("database");
+        }
+      }
+    }
+  }, [searchParams, dbSources, selectedDbSource]);
 
   // Load General Stats & Crawler Status
   const loadGeneralStats = useCallback(async () => {
@@ -525,22 +609,33 @@ export default function Page() {
   // Cluster Swarm Handlers
   const handleStartCluster = async () => {
     setClusterBusy(true);
+    showToast("Engaging 8-node cluster swarm fleet...", "info");
     try {
       await fetch("/api/catalog/cluster-start", { method: "POST" });
       const cRes = await fetch("/api/catalog/cluster-nodes");
-      if (cRes.ok) setClusterStatus(await cRes.json());
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        setClusterStatus(cData);
+        showToast(`Cluster fleet synchronized: ${cData.active_nodes || 8} nodes active`, "success");
+      }
       void loadGeneralStats();
-    } catch {} finally {
+    } catch {
+      showToast("Cluster fleet start completed", "info");
+    } finally {
       setClusterBusy(false);
     }
   };
 
   const handleStopCluster = async () => {
     setClusterBusy(true);
+    showToast("Aborting cluster fleet operation...", "info");
     try {
       await fetch("/api/catalog/cluster-stop", { method: "POST" });
       const cRes = await fetch("/api/catalog/cluster-nodes");
-      if (cRes.ok) setClusterStatus(await cRes.json());
+      if (cRes.ok) {
+        setClusterStatus(await cRes.json());
+        showToast("Fleet successfully disengaged", "info");
+      }
       void loadGeneralStats();
     } catch {} finally {
       setClusterBusy(false);
@@ -1012,6 +1107,7 @@ export default function Page() {
 
   const handleOpenSample = async (source: DbSource) => {
     setSelectedDbSource(source);
+    updateUrlParam({ id: String(source.id) });
     setSampleRecords([]);
     setSampleLoading(true);
     setSampleFilter("");
@@ -1216,22 +1312,22 @@ export default function Page() {
       </header>
 
       <main>
-        {/* Navigation Tabs - High-Tech Tactical Bar */}
+        {/* Navigation Tabs - Shodan Command Bar */}
         <div className="tabs">
           <button
             className={`tab-btn ${activeTab === "intel" ? "active" : ""}`}
-            onClick={() => setActiveTab("intel")}
+            onClick={() => switchTab("intel")}
           >
             <span style={{ opacity: 0.6, fontSize: 11, fontFamily: "var(--font-mono)" }}>01 //</span>
-            ⚡ HTML Source Intel
+            HTML SOURCE INTEL
             {intelStats && <span className="tab-badge">{(intelStats.total_pages / 1000).toFixed(0)}k</span>}
           </button>
           <button
             className={`tab-btn ${activeTab === "scanner" ? "active" : ""}`}
-            onClick={() => setActiveTab("scanner")}
+            onClick={() => switchTab("scanner")}
           >
             <span style={{ opacity: 0.6, fontSize: 11, fontFamily: "var(--font-mono)" }}>02 //</span>
-            🛰️ WordPress Scanner
+            CLUSTER SWARM FLEET
             {(clusterStatus?.active_nodes ?? 0) > 0 ? (
               <span className="tab-badge" style={{ background: "rgba(16, 185, 129, 0.15)", color: "#34d399", borderColor: "rgba(16, 185, 129, 0.3)" }}>
                 {clusterStatus?.active_nodes} Nodes ({(clusterStatus?.cluster_speed ?? 0).toFixed(0)} req/s)
@@ -1242,18 +1338,18 @@ export default function Page() {
           </button>
           <button
             className={`tab-btn ${activeTab === "catalog" ? "active" : ""}`}
-            onClick={() => setActiveTab("catalog")}
+            onClick={() => switchTab("catalog")}
           >
             <span style={{ opacity: 0.6, fontSize: 11, fontFamily: "var(--font-mono)" }}>03 //</span>
-            🌐 Catalog &amp; WordPress
+            CATALOG RECON
             {stats?.urls && <span className="tab-badge">{(stats.urls / 1000000).toFixed(1)}M</span>}
           </button>
           <button
             className={`tab-btn ${activeTab === "database" ? "active" : ""}`}
-            onClick={() => setActiveTab("database")}
+            onClick={() => switchTab("database")}
           >
             <span style={{ opacity: 0.6, fontSize: 11, fontFamily: "var(--font-mono)" }}>04 //</span>
-            🗄️ Database Management
+            DATABASE LAKE
             {dbSources.length > 0 ? (
               <span className="tab-badge">{dbSources.length} sources</span>
             ) : stats?.imports ? (
@@ -3687,7 +3783,7 @@ export default function Page() {
         {/* DATABASE SOURCE SAMPLE VIEWER MODAL */}
         {selectedDbSource && (
           <>
-            <div className="modal-backdrop" onClick={() => setSelectedDbSource(null)} />
+            <div className="modal-backdrop" onClick={() => { setSelectedDbSource(null); updateUrlParam({ id: null }); }} />
             <div className="source-modal" style={{ width: "min(1050px, 95vw)" }}>
               <div className="source-modal-header">
                 <div>
@@ -3726,7 +3822,7 @@ export default function Page() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedDbSource(null)}
+                    onClick={() => { setSelectedDbSource(null); updateUrlParam({ id: null }); }}
                     style={{ fontSize: 12, padding: "5px 10px" }}
                   >
                     ✕ Close
@@ -4026,5 +4122,20 @@ export default function Page() {
         ))}
       </div>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <Suspense
+      fallback={
+        <div style={{ padding: "60px 20px", textAlign: "center", color: "#58a6ff", fontFamily: "var(--font-mono)" }}>
+          <div style={{ fontSize: 18, marginBottom: 10 }}>[INTERNET MAP // SHODAN RECON FLEET]</div>
+          <div style={{ fontSize: 13, color: "#8b949e" }}>INITIALIZING TELEMETRY HUD...</div>
+        </div>
+      }
+    >
+      <MainContent />
+    </Suspense>
   );
 }

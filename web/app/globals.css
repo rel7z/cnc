@@ -105,32 +105,16 @@ header {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, rgba(0, 242, 254, 0.18), rgba(16, 185, 129, 0.18));
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  box-shadow: 0 0 20px -3px rgba(0, 242, 254, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-  color: #38bdf8;
-  font-size: 18px;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  color: #58a6ff;
+  font-size: 14px;
+  font-family: var(--font-mono);
+  font-weight: 700;
   position: relative;
-  overflow: hidden;
-}
-
-.brand-logo::after {
-  content: "";
-  position: absolute;
-  top: -50%;
-  left: -50%;
-  width: 200%;
-  height: 200%;
-  background: linear-gradient(45deg, transparent 40%, rgba(255, 255, 255, 0.15) 50%, transparent 60%);
-  animation: shine 4s infinite linear;
-}
-
-@keyframes shine {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(100%); }
 }
 
 h1 {
@@ -206,23 +190,26 @@ form, .controls {
 
 input, button, select {
   font: inherit;
-  border-radius: 9px;
-  border: 1px solid var(--border-card);
-  padding: 10px 14px;
-  background: var(--bg-input);
+  border-radius: 4px;
+  border: 1px solid #30363d;
+  padding: 8px 12px;
+  background: #0d1117;
   color: inherit;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.15s ease;
 }
 
 input[type=search], input[type=text], input[type=number] {
   flex: 1;
   min-width: 200px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  background: #06090e;
 }
 
 input:focus, select:focus {
   outline: none;
-  border-color: #38bdf8;
-  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15), 0 0 16px -2px rgba(56, 189, 248, 0.2);
+  border-color: #58a6ff;
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.2);
 }
 
 button {
@@ -231,39 +218,43 @@ button {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  font-weight: 550;
+  font-weight: 600;
+  font-size: 12.5px;
   user-select: none;
+  background: #161b22;
+  border: 1px solid #30363d;
+  color: #c9d1d9;
+  border-radius: 4px;
 }
 
 button:hover:not(:disabled) {
-  background: rgba(26, 41, 62, 0.9);
-  border-color: rgba(56, 189, 248, 0.35);
+  background: #21262d;
+  border-color: #58a6ff;
+  color: #f0f6fc;
 }
 
 button.primary {
-  background: linear-gradient(135deg, #00f2fe 0%, #4facfe 100%);
-  color: #04121e;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  font-weight: 650;
-  box-shadow: 0 2px 12px rgba(0, 242, 254, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  background: #1f6feb;
+  color: #ffffff;
+  border: 1px solid #388bfd;
+  font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #38bdf8 0%, #60a5fa 100%);
-  box-shadow: 0 4px 20px rgba(56, 189, 248, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.4);
-  transform: translateY(-1px);
+  background: #388bfd;
+  border-color: #58a6ff;
 }
 
 button.secondary {
-  background: rgba(16, 26, 40, 0.8);
-  color: #cbd5e1;
-  border-color: var(--border-card);
+  background: #161b22;
+  color: #c9d1d9;
+  border: 1px solid #30363d;
 }
 
 button.secondary:hover:not(:disabled) {
-  background: rgba(24, 38, 58, 0.95);
-  color: #f8fafc;
-  border-color: rgba(56, 189, 248, 0.3);
+  background: #21262d;
+  color: #f0f6fc;
+  border-color: #58a6ff;
 }
 
 button:disabled {
@@ -272,31 +263,27 @@ button:disabled {
 }
 
 button.success {
-  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+  background: #238636;
   color: #ffffff;
-  border: 1px solid rgba(52, 211, 153, 0.4);
+  border: 1px solid #2ea043;
   font-weight: 600;
-  box-shadow: 0 2px 14px rgba(16, 185, 129, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 button.success:hover:not(:disabled) {
-  background: linear-gradient(135deg, #34d399 0%, #10b981 100%);
-  box-shadow: 0 4px 20px rgba(16, 185, 129, 0.4);
-  transform: translateY(-1px);
+  background: #2ea043;
+  border-color: #3fb950;
 }
 
 button.danger {
-  background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+  background: #da3633;
   color: #ffffff;
-  border: 1px solid rgba(244, 63, 94, 0.4);
+  border: 1px solid #f85149;
   font-weight: 600;
-  box-shadow: 0 2px 14px rgba(225, 29, 72, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 button.danger:hover:not(:disabled) {
-  background: linear-gradient(135deg, #f43f5e 0%, #e11d48 100%);
-  box-shadow: 0 4px 20px rgba(244, 63, 94, 0.4);
-  transform: translateY(-1px);
+  background: #f85149;
+  border-color: #ff7b72;
 }
 
 #metrics {
@@ -423,16 +410,15 @@ footer {
   flex-wrap: wrap;
 }
 
-/* Tab Navigation - High Tech Segmented Control */
+/* Tab Navigation - Shodan Industrial Control */
 .tabs {
   display: flex;
-  gap: 6px;
-  margin: 10px 0 25px;
-  padding: 5px;
-  background: rgba(10, 16, 25, 0.7);
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  backdrop-filter: blur(14px);
+  gap: 4px;
+  margin: 10px 0 20px;
+  padding: 3px;
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 4px;
   width: fit-content;
   flex-wrap: wrap;
 }
@@ -440,28 +426,29 @@ footer {
 .tab-btn {
   background: transparent;
   border: 1px solid transparent;
-  color: var(--text-muted);
-  padding: 8px 16px;
-  border-radius: 8px;
+  color: #8b949e;
+  padding: 6px 14px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
   font-weight: 600;
-  font-size: 13px;
-  letter-spacing: -0.01em;
+  font-size: 12px;
+  letter-spacing: 0.02em;
   display: flex;
   align-items: center;
   gap: 8px;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.15s ease;
 }
 
 .tab-btn:hover {
-  color: var(--text-main);
-  background: rgba(255, 255, 255, 0.04);
+  color: #f0f6fc;
+  background: #161b22;
 }
 
 .tab-btn.active {
-  color: #f8fafc;
-  background: rgba(20, 32, 50, 0.85);
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4), 0 0 16px -3px rgba(56, 189, 248, 0.2);
+  color: #58a6ff;
+  background: #161b22;
+  border: 1px solid #30363d;
+  box-shadow: none;
 }
 
 .tab-badge {
@@ -1034,4 +1021,208 @@ p {
 
 .db-bundle-row:hover {
   background: rgba(255, 255, 255, 0.05);
+}
+
+/* ========================================================
+   SHODAN INDUSTRIAL CYBER-INTELLIGENCE STYLING
+   ======================================================== */
+
+.shodan-layout {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 16px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+@media (max-width: 900px) {
+  .shodan-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.shodan-facet-sidebar {
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 4px;
+  padding: 12px;
+}
+
+.facet-section {
+  margin-bottom: 16px;
+}
+
+.facet-section:last-child {
+  margin-bottom: 0;
+}
+
+.facet-header {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8b949e;
+  padding-bottom: 5px;
+  border-bottom: 1px solid #21262d;
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 600;
+}
+
+.facet-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #c9d1d9;
+  cursor: pointer;
+  transition: all 0.1s ease;
+  user-select: none;
+  background: transparent;
+  border: none;
+  width: 100%;
+  text-align: left;
+}
+
+.facet-item:hover {
+  background: #161b22;
+  color: #58a6ff;
+}
+
+.facet-item.active {
+  background: #1f6feb22;
+  color: #58a6ff;
+  border: 1px solid #388bfd44;
+}
+
+.facet-count {
+  font-size: 10.5px;
+  color: #8b949e;
+  font-variant-numeric: tabular-nums;
+}
+
+.shodan-host-card {
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 4px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  transition: border-color 0.15s ease;
+}
+
+.shodan-host-card:hover {
+  border-color: #388bfd;
+}
+
+.host-banner-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.host-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.host-link {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: #58a6ff;
+  text-decoration: none;
+}
+
+.host-link:hover {
+  text-decoration: underline;
+  color: #79c0ff;
+}
+
+.status-badge-shodan {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  letter-spacing: 0.02em;
+}
+
+.status-200 {
+  background: rgba(46, 160, 67, 0.15);
+  color: #3fb950;
+  border: 1px solid rgba(46, 160, 67, 0.4);
+}
+
+.status-301 {
+  background: rgba(210, 153, 34, 0.15);
+  color: #d29922;
+  border: 1px solid rgba(210, 153, 34, 0.4);
+}
+
+.status-403 {
+  background: rgba(248, 81, 73, 0.15);
+  color: #f85149;
+  border: 1px solid rgba(248, 81, 73, 0.4);
+}
+
+.latency-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #8b949e;
+  background: #161b22;
+  border: 1px solid #21262d;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.curl-button {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  color: #8b949e;
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.curl-button:hover {
+  color: #f0f6fc;
+  border-color: #58a6ff;
+}
+
+.tech-tag-shodan {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: #161b22;
+  color: #79c0ff;
+  border: 1px solid #30363d;
+  padding: 2px 7px;
+  border-radius: 3px;
+}
+
+.server-banner-terminal {
+  background: #06090e;
+  border: 1px solid #21262d;
+  border-radius: 3px;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: #8b949e;
+  overflow-x: auto;
+  margin-top: 8px;
 }

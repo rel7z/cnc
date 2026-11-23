@@ -153,6 +153,12 @@ async def run_worker(master_url: str, worker_id: str, concurrency: int = 500, ba
     total_scanned = 0
     total_wp = 0
 
+    async def cancellable_sleep(seconds: float):
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
+
     async with aiohttp.ClientSession(connector=connector, headers=headers) as probe_session, \
                aiohttp.ClientSession(headers=api_headers) as master_session:
 
@@ -168,12 +174,12 @@ async def run_worker(master_url: str, worker_id: str, concurrency: int = 500, ba
                     if resp.status != 200:
                         err_text = await resp.text()
                         print(f"[-] Master lease error ({resp.status}): {err_text[:100]}. Waiting 5s...")
-                        await asyncio.sleep(5)
+                        await cancellable_sleep(5)
                         continue
                     lease_data = await resp.json()
             except Exception as e:
                 print(f"[-] Connection to master failed ({e}). Retrying in 5s...")
-                await asyncio.sleep(5)
+                await cancellable_sleep(5)
                 continue
 
             urls = lease_data.get("urls", [])
@@ -181,7 +187,7 @@ async def run_worker(master_url: str, worker_id: str, concurrency: int = 500, ba
 
             if not urls:
                 print(f"[*] No unscanned URLs remaining on master. Waiting 10s...")
-                await asyncio.sleep(10)
+                await cancellable_sleep(10)
                 continue
 
             t0 = time.time()
@@ -243,7 +249,7 @@ async def run_worker(master_url: str, worker_id: str, concurrency: int = 500, ba
                         print(f"[-] Submit returned {resp.status}; retaining batch for retry", flush=True)
                 except Exception as e:
                     print(f"[-] Submit failed: {type(e).__name__}; retaining batch for retry", flush=True)
-                await asyncio.sleep(5)
+                await cancellable_sleep(5)
 
     print(f"[*] Worker {worker_id} stopped cleanly. Total scanned: {total_scanned:,}, Total WP: {total_wp:,}")
 

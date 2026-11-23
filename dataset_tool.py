@@ -316,6 +316,11 @@ def get_dataset_system_status(datasets_dir: Path, database_path: Path) -> dict:
                 for row in cur.fetchall():
                     import_ids.append(row[0])
                     imported_count += row[1]
+                # A durable job supersedes earlier prefix-only imports of this file.
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='dataset_jobs'").fetchone():
+                    job = db.execute("SELECT j.accepted FROM dataset_jobs j JOIN imports i ON i.id=j.import_id WHERE i.source=? ORDER BY j.import_id DESC LIMIT 1", (meta["source"],)).fetchone()
+                    if job is not None:
+                        imported_count = job[0]
                 db.close()
             except Exception:
                 pass

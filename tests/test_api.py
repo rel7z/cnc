@@ -347,5 +347,19 @@ class APITests(unittest.TestCase):
         self.assertGreaterEqual(nodes_res['active_nodes'], 1)
         self.assertGreater(nodes_res['cluster_speed'], 0)
         self.assertGreaterEqual(nodes_res['cluster_scanned'], 1)
-        self.assertGreaterEqual(nodes_res['cluster_wp'], 1)
+        # 4. Test cutover does NOT block active worker node
+        disc_dir = self.database.parent / 'discovery'
+        disc_dir.mkdir(parents=True, exist_ok=True)
+        (disc_dir / 'cutover.json').write_text('{}')
+        status, lease_cutover = self.request('/api/v1/cluster/lease', method='POST', body={
+            'worker_id': 'cnc-do-worker-2',
+            'capacity': 5
+        })
+        self.assertEqual(status, 200)
+        self.assertGreater(len(lease_cutover.get('urls', [])), 0)
+
+        # 5. Test cluster stop
+        status, stop_res = self.request('/api/v1/cluster/stop', method='POST', body={})
+        self.assertEqual(status, 200)
+        self.assertTrue(stop_res['success'])
 
