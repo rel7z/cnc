@@ -448,6 +448,128 @@ def trigger_sync(database_path: Path):
         return {"success": False, "status": "error", "message": str(e)}
 
 
+def get_datasets_telemetry(database_path: Path) -> dict:
+    from dataset_tool import get_dataset_system_status
+    root, data_dir, _, _ = get_recovery_paths(database_path)
+    datasets_dir = root / "datasets" if (root / "datasets").exists() else data_dir.parent / "datasets"
+    status = get_dataset_system_status(datasets_dir, database_path)
+
+    dl_status_file = data_dir / "dataset-download-status.json"
+    ing_status_file = data_dir / "dataset-ingest-status.json"
+
+    dl_status = None
+    if dl_status_file.exists():
+        try:
+            dl_status = json.loads(dl_status_file.read_text())
+        except Exception:
+            pass
+
+    ing_status = None
+    if ing_status_file.exists():
+        try:
+            ing_status = json.loads(ing_status_file.read_text())
+        except Exception:
+            pass
+
+    status["download_progress"] = dl_status
+    status["ingest_progress"] = ing_status
+    return status
+
+
+def trigger_dataset_download(database_path: Path, dataset_id: str = "humbleworth/registered-domains") -> dict:
+    from dataset_tool import download_dataset
+    root, data_dir, _, _ = get_recovery_paths(database_path)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    datasets_dir = root / "datasets" if (root / "datasets").exists() else data_dir.parent / "datasets"
+    datasets_dir.mkdir(parents=True, exist_ok=True)
+
+    lock_file = data_dir / "dataset-download.lock"
+    try:
+        lock_fd = lock_file.open("a+")
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return {"success": True, "status": "running", "message": "Dataset download is already in progress"}
+
+    progress_file = data_dir / "dataset-download-status.json"
+
+    def run_download():
+        try:
+            download_dataset(dataset_id=dataset_id, target_dir=datasets_dir, progress_file=progress_file)
+        except Exception as e:
+            if progress_file.exists():
+                try:
+                    p_data = json.loads(progress_file.read_text())
+                    p_data.update({"status": "failed", "error": str(e), "failed_at": datetime.now(timezone.utc).isoformat()})
+                    progress_file.write_text(json.dumps(p_data, indent=2))
+                except Exception:
+                    pass
+        finally:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                lock_fd.close()
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=run_download, daemon=True)
+    thread.start()
+    return {"success": True, "status": "started", "message": f"Downloading dataset {dataset_id} in background"}
+
+
+def trigger_dataset_ingestion(database_path: Path, dataset_id: str = "humbleworth/registered-domains", limit: int = None, batch_size: int = 50000) -> dict:
+    from dataset_tool import ingest_dataset_stream, DATASET_REGISTRY
+    root, data_dir, _, _ = get_recovery_paths(database_path)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    datasets_dir = root / "datasets" if (root / "datasets").exists() else data_dir.parent / "datasets"
+
+    meta = DATASET_REGISTRY.get(dataset_id, {})
+    raw_file = datasets_dir / meta.get("default_filename", "registered-domains.txt")
+    gz_file = datasets_dir / meta.get("gz_filename", "registered-domains.txt.gz")
+    dataset_file = raw_file if raw_file.exists() else (gz_file if gz_file.exists() else None)
+
+    if not dataset_file or not dataset_file.exists():
+        return {"success": False, "status": "error", "message": f"Dataset file not found in {datasets_dir}. Download it first."}
+
+    lock_file = data_dir / "dataset-ingest.lock"
+    try:
+        lock_fd = lock_file.open("a+")
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return {"success": True, "status": "running", "message": "Dataset ingestion is already in progress"}
+
+    progress_file = data_dir / "dataset-ingest-status.json"
+
+    def run_ingest():
+        try:
+            ingest_dataset_stream(
+                dataset_file=dataset_file,
+                database_path=database_path,
+                source_label=meta.get("source", "humbleworth:registered-domains"),
+                limit=limit,
+                batch_size=batch_size,
+                progress_file=progress_file,
+            )
+        except Exception as e:
+            if progress_file.exists():
+                try:
+                    p_data = json.loads(progress_file.read_text())
+                    p_data.update({"status": "failed", "error": str(e), "failed_at": datetime.now(timezone.utc).isoformat()})
+                    progress_file.write_text(json.dumps(p_data, indent=2))
+                except Exception:
+                    pass
+        finally:
+            _stats_cache.clear()
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                lock_fd.close()
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=run_ingest, daemon=True)
+    thread.start()
+    return {"success": True, "status": "started", "message": f"Ingestion for {dataset_id} started in background"}
+
+
+
 def handler(database, key):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -919,6 +1041,9 @@ def handler(database, key):
 
                     elif parsed.path in ("/api/v1/database/bundle/status", "/api/v1/database-bundle-status"):
                         result = get_bundle_status(database)
+
+                    elif parsed.path in ("/api/v1/datasets", "/api/v1/datasets/status", "/api/v1/dataset-status"):
+                        result = get_datasets_telemetry(database)
 
                     elif parsed.path in ("/api/v1/export", "/api/v1/download", "/api/v1/export.txt", "/api/v1/download.txt"):
                         fmt = query.get("format", ["txt" if parsed.path in ("/api/v1/download", "/api/v1/export.txt", "/api/v1/download.txt") else "json"])[0].lower()
@@ -1477,6 +1602,25 @@ def handler(database, key):
 
             if parsed.path in ("/api/v1/database/sync", "/api/v1/database-sync"):
                 res = trigger_sync(database)
+                self.reply(200 if res.get("success") else 500, res)
+                return
+
+            if parsed.path in ("/api/v1/datasets/download", "/api/v1/dataset-download"):
+                d_id = data.get("dataset_id") or "humbleworth/registered-domains"
+                res = trigger_dataset_download(database, d_id)
+                self.reply(200 if res.get("success") else 500, res)
+                return
+
+            if parsed.path in ("/api/v1/datasets/ingest", "/api/v1/dataset-ingest"):
+                d_id = data.get("dataset_id") or "humbleworth/registered-domains"
+                limit = data.get("limit")
+                if limit is not None:
+                    try:
+                        limit = int(limit)
+                    except Exception:
+                        limit = None
+                batch_size = int(data.get("batch_size") or 50000)
+                res = trigger_dataset_ingestion(database, d_id, limit=limit, batch_size=batch_size)
                 self.reply(200 if res.get("success") else 500, res)
                 return
 

@@ -13,6 +13,10 @@ const ALLOWED = [
   "database-bundle-create",
   "database-bundle-verify",
   "database-sync",
+  "datasets",
+  "dataset-download",
+  "dataset-ingest",
+  "dataset-status",
   "sources",
   "discovery-status",
   "discovery-workers",
@@ -71,6 +75,14 @@ function getBackendUrl(resource: string): URL {
     }
   } else if (resource === "sources") {
     path = "/api/v1/database/sources";
+  } else if (resource === "datasets") {
+    path = "/api/v1/datasets";
+  } else if (resource === "dataset-download") {
+    path = "/api/v1/datasets/download";
+  } else if (resource === "dataset-ingest") {
+    path = "/api/v1/datasets/ingest";
+  } else if (resource === "dataset-status") {
+    path = "/api/v1/datasets/status";
   } else if (resource.startsWith("discovery-")) {
     path = "/api/v1/discovery/" + resource.slice(10);
   } else if (resource.startsWith("intel-")) {

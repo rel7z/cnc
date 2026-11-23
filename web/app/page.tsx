@@ -181,6 +181,49 @@ type DbBundleStatus = {
   }>;
 };
 
+type DatasetItem = {
+  id: string;
+  name: string;
+  source: string;
+  description: string;
+  author: string;
+  hf_url: string;
+  total_domains: number;
+  expected_bytes: number;
+  file_present: boolean;
+  file_path: string | null;
+  file_bytes: number;
+  file_size_mb: number;
+  is_imported: boolean;
+  imported_count: number;
+  import_ids: number[];
+};
+
+type DatasetTelemetry = {
+  datasets: DatasetItem[];
+  datasets_dir: string;
+  database_path: string;
+  download_progress?: {
+    status: string;
+    bytes_downloaded: number;
+    expected_bytes?: number;
+    percent: number;
+    speed_mbps: number;
+    updated_at: string;
+    error?: string;
+  } | null;
+  ingest_progress?: {
+    status: string;
+    import_id: number;
+    lines_processed: number;
+    accepted: number;
+    rejected: number;
+    speed_rec_s: number;
+    updated_at: string;
+    error?: string;
+  } | null;
+};
+
 const WORKER_SPECS = [
   { id: "cnc-do-worker-1", vpc: "10.104.0.3", region: "SGP1", cores: "4 vCPU", ram: "8 GB" },
   { id: "cnc-do-worker-2", vpc: "10.104.0.4", region: "SGP1", cores: "4 vCPU", ram: "8 GB" },
@@ -295,6 +338,9 @@ export default function Page() {
   const [dbCategoryFilter, setDbCategoryFilter] = useState<string>("all");
   const [dbMaintenanceMsg, setDbMaintenanceMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [dbMaintenanceBusy, setDbMaintenanceBusy] = useState(false);
+  const [datasetTelemetry, setDatasetTelemetry] = useState<DatasetTelemetry | null>(null);
+  const [datasetActionBusy, setDatasetActionBusy] = useState(false);
+  const [datasetIngestLimit, setDatasetIngestLimit] = useState<string>("1000000");
 
   // Sample Viewer Modal State
   const [selectedDbSource, setSelectedDbSource] = useState<DbSource | null>(null);
@@ -777,10 +823,11 @@ export default function Page() {
     setDbBusy(true);
     setDbError("");
     try {
-      const [srcRes, statsRes, bundleRes] = await Promise.all([
+      const [srcRes, statsRes, bundleRes, datasetRes] = await Promise.all([
         fetch("/api/catalog/database-sources"),
         fetch("/api/catalog/database-stats"),
         fetch("/api/catalog/database-bundle-status"),
+        fetch("/api/catalog/datasets"),
       ]);
       if (srcRes.ok) {
         const data = await srcRes.json();
@@ -795,6 +842,10 @@ export default function Page() {
       if (bundleRes.ok) {
         const data = await bundleRes.json();
         setDbBundleStatus(data);
+      }
+      if (datasetRes.ok) {
+        const data = await datasetRes.json();
+        setDatasetTelemetry(data);
       }
     } catch {
       setDbError("Error contacting database service");
@@ -908,6 +959,54 @@ export default function Page() {
       showToast("Error requesting recovery bundle verification", "error");
     } finally {
       setBundleVerifyBusy(false);
+    }
+  };
+
+  const handleTriggerDatasetDownload = async (datasetId: string) => {
+    setDatasetActionBusy(true);
+    try {
+      const res = await fetch("/api/catalog/dataset-download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset_id: datasetId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(data.message || "Dataset download started in background", "success");
+        setDbMaintenanceMsg({ type: "success", text: data.message || "Download started" });
+        void loadDatabaseData();
+      } else {
+        showToast(data.message || data.error || "Failed to download dataset", "error");
+        setDbMaintenanceMsg({ type: "error", text: data.message || data.error || "Download failed" });
+      }
+    } catch {
+      showToast("Error initiating dataset download", "error");
+    } finally {
+      setDatasetActionBusy(false);
+    }
+  };
+
+  const handleTriggerDatasetIngest = async (datasetId: string, limit?: number) => {
+    setDatasetActionBusy(true);
+    try {
+      const res = await fetch("/api/catalog/dataset-ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset_id: datasetId, limit: limit ?? null, batch_size: 50000 }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(data.message || "Ingestion started in background", "success");
+        setDbMaintenanceMsg({ type: "success", text: data.message || "Ingestion started" });
+        void loadDatabaseData();
+      } else {
+        showToast(data.message || data.error || "Failed to start ingestion", "error");
+        setDbMaintenanceMsg({ type: "error", text: data.message || data.error || "Ingestion failed" });
+      }
+    } catch {
+      showToast("Error initiating dataset ingestion", "error");
+    } finally {
+      setDatasetActionBusy(false);
     }
   };
 
@@ -3022,6 +3121,199 @@ export default function Page() {
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* External Feeds & Hugging Face Datasets Card */}
+            <div className="db-recovery-card" style={{ marginTop: 20 }}>
+              <div className="db-recovery-header">
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 4 }}>
+                    <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, letterSpacing: "-0.01em" }}>
+                      🌐 Hugging Face Registered Domains Hub
+                    </h3>
+                    <span className="db-badge" style={{ background: "rgba(0, 242, 254, 0.12)", color: "#00f2fe", border: "1px solid rgba(0, 242, 254, 0.3)" }}>
+                      255,097,510 Registered Domains
+                    </span>
+                    <span className="db-badge" style={{ background: "rgba(16, 185, 129, 0.12)", color: "#10b981", border: "1px solid rgba(16, 185, 129, 0.3)" }}>
+                      1,274 TLDs (.com, .net, .de, .org, ...)
+                    </span>
+                    {datasetTelemetry?.datasets?.[0]?.file_present && (
+                      <span className="db-badge" style={{ background: "rgba(16, 185, 129, 0.2)", color: "#10b981", border: "1px solid #10b981" }}>
+                        ● Local Archive Ready ({datasetTelemetry.datasets[0].file_size_mb >= 1024 ? `${(datasetTelemetry.datasets[0].file_size_mb / 1024).toFixed(2)} GB` : `${datasetTelemetry.datasets[0].file_size_mb} MB`})
+                      </span>
+                    )}
+                  </div>
+                  <p style={{ margin: 0, fontSize: 13, color: "var(--text-subtle)" }}>
+                    Comprehensive dataset derived from Domains Project (by humbleworth). Ingest raw registered domains directly into catalog.db or candidate queue.
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <a
+                    href="https://huggingface.co/datasets/humbleworth/registered-domains"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="secondary"
+                    style={{ fontSize: 12, padding: "7px 12px", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5 }}
+                  >
+                    <span>🤗</span> View Hugging Face ↗
+                  </a>
+                  {!datasetTelemetry?.datasets?.[0]?.file_present ? (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={datasetActionBusy || datasetTelemetry?.download_progress?.status === "downloading"}
+                      onClick={() => handleTriggerDatasetDownload("humbleworth/registered-domains")}
+                      style={{ fontSize: 12, padding: "7px 14px" }}
+                    >
+                      {datasetTelemetry?.download_progress?.status === "downloading" ? "📥 Downloading (4.31 GB)..." : "📥 Download Dataset"}
+                    </button>
+                  ) : (
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={datasetActionBusy || datasetTelemetry?.ingest_progress?.status === "ingesting"}
+                        onClick={() => handleTriggerDatasetIngest("humbleworth/registered-domains", 1000000)}
+                        style={{ fontSize: 12, padding: "7px 12px" }}
+                        title="Ingest a 1,000,000 domain tranche into catalog.db"
+                      >
+                        ⚡ Ingest 1M Tranche
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={datasetActionBusy || datasetTelemetry?.ingest_progress?.status === "ingesting"}
+                        onClick={() => handleTriggerDatasetIngest("humbleworth/registered-domains")}
+                        style={{ fontSize: 12, padding: "7px 12px" }}
+                        title="Stream full 255M registered domains into catalog.db"
+                      >
+                        🚀 Stream Full Dataset (255M)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Download Progress Banner if Downloading */}
+              {datasetTelemetry?.download_progress?.status === "downloading" && (
+                <div style={{ background: "rgba(0, 242, 254, 0.08)", border: "1px solid rgba(0, 242, 254, 0.25)", borderRadius: 8, padding: 12, marginTop: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, fontSize: 12 }}>
+                    <span style={{ color: "#00f2fe", fontWeight: 600 }}>
+                      📥 Downloading from Hugging Face CDN ({datasetTelemetry.download_progress.speed_mbps} MB/s)
+                    </span>
+                    <span style={{ fontFamily: "var(--font-mono)", color: "#00f2fe" }}>
+                      {datasetTelemetry.download_progress.percent.toFixed(1)}% (
+                      {(datasetTelemetry.download_progress.bytes_downloaded / (1024 * 1024)).toFixed(0)} /{" "}
+                      {(((datasetTelemetry.download_progress.expected_bytes || 4310624710)) / (1024 * 1024)).toFixed(0)} MB)
+                    </span>
+                  </div>
+                  <div style={{ background: "rgba(255, 255, 255, 0.1)", borderRadius: 4, height: 6, overflow: "hidden" }}>
+                    <div
+                      style={{
+                        background: "linear-gradient(90deg, #00f2fe, #10b981)",
+                        height: "100%",
+                        width: `${datasetTelemetry.download_progress.percent}%`,
+                        transition: "width 0.3s ease",
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Ingestion Progress Banner if Ingesting */}
+              {datasetTelemetry?.ingest_progress?.status === "ingesting" && (
+                <div style={{ background: "rgba(16, 185, 129, 0.08)", border: "1px solid rgba(16, 185, 129, 0.25)", borderRadius: 8, padding: 12, marginTop: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, fontSize: 12 }}>
+                    <span style={{ color: "#10b981", fontWeight: 600 }}>
+                      ⚡ Ingesting into catalog.db ({datasetTelemetry.ingest_progress.speed_rec_s.toLocaleString()} rec/s) • Import #{datasetTelemetry.ingest_progress.import_id}
+                    </span>
+                    <span style={{ fontFamily: "var(--font-mono)", color: "#10b981" }}>
+                      {datasetTelemetry.ingest_progress.accepted.toLocaleString()} domains accepted
+                    </span>
+                  </div>
+                  <div style={{ background: "rgba(255, 255, 255, 0.1)", borderRadius: 4, height: 6, overflow: "hidden" }}>
+                    <div
+                      style={{
+                        background: "linear-gradient(90deg, #10b981, #00f2fe)",
+                        height: "100%",
+                        width: "100%",
+                        animation: "pulse 1.5s infinite",
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Telemetry Panels */}
+              <div className="db-recovery-grid" style={{ marginTop: 16 }}>
+                <div className="db-recovery-panel">
+                  <h4><span>📁</span> Dataset Storage</h4>
+                  <div className="db-recovery-item">
+                    <span>Archive Path:</span>
+                    <code style={{ fontSize: 11 }} title={datasetTelemetry?.datasets?.[0]?.file_path || "/opt/internet-map/datasets/registered-domains.txt"}>
+                      {datasetTelemetry?.datasets?.[0]?.file_path ? datasetTelemetry.datasets[0].file_path.split("/").slice(-2).join("/") : "registered-domains.txt"}
+                    </code>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>Disk Size:</span>
+                    <strong>{datasetTelemetry?.datasets?.[0]?.file_size_mb ? `${(datasetTelemetry.datasets[0].file_size_mb / 1024).toFixed(2)} GB` : "4.01 GB"}</strong>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>Total Dataset Rows:</span>
+                    <span style={{ color: "#00f2fe", fontWeight: 600 }}>255,097,510 lines</span>
+                  </div>
+                </div>
+
+                <div className="db-recovery-panel">
+                  <h4><span>🗄️</span> Catalog Ingestion</h4>
+                  <div className="db-recovery-item">
+                    <span>Provenance Label:</span>
+                    <code style={{ fontSize: 11 }}>humbleworth:registered-domains</code>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>Import Status:</span>
+                    <span style={{ color: (datasetTelemetry?.datasets?.[0]?.imported_count ?? 0) > 0 ? "#10b981" : "#8fa8be", fontWeight: 600 }}>
+                      {(datasetTelemetry?.datasets?.[0]?.imported_count ?? 0) > 0 ? `✅ Active (${datasetTelemetry?.datasets?.[0]?.imported_count?.toLocaleString()} records)` : "Ready for Ingestion"}
+                    </span>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>Batch Commit Mode:</span>
+                    <span>WAL / 50k per transaction</span>
+                  </div>
+                </div>
+
+                <div className="db-recovery-panel">
+                  <h4><span>📊</span> Top TLD Breakdown</h4>
+                  <div className="db-recovery-item">
+                    <span>.com / .net:</span>
+                    <span>139.1M (54.5%) / 12.2M (4.8%)</span>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>.de / .org:</span>
+                    <span>11.3M (4.4%) / 10.1M (4.0%)</span>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>.nl / .fr / .info:</span>
+                    <span>10.9M (4.3%)</span>
+                  </div>
+                </div>
+
+                <div className="db-recovery-panel">
+                  <h4><span>🎯</span> Scanner Integration</h4>
+                  <div className="db-recovery-item">
+                    <span>Target Feed:</span>
+                    <span>Direct Catalog Ingest</span>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>WordPress Detection:</span>
+                    <span>Automated Observation Link</span>
+                  </div>
+                  <div className="db-recovery-item">
+                    <span>Discovery Generator:</span>
+                    <span style={{ color: "#10b981" }}>Cluster Leases Enabled</span>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Source Search, Category Filters, and Sort */}

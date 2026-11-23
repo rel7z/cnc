@@ -300,3 +300,17 @@ class APITests(unittest.TestCase):
                 os.environ['RECOVERY_KEY_PATH'] = old_key_env
             else:
                 os.environ.pop('RECOVERY_KEY_PATH', None)
+
+    def test_datasets_api(self):
+        # 1. Test GET /api/v1/datasets
+        status, res = self.request('/api/v1/datasets')
+        self.assertEqual(status, 200)
+        self.assertIn('datasets', res)
+        self.assertTrue(any(d['id'] == 'humbleworth/registered-domains' for d in res['datasets']))
+
+        # 2. Test POST /api/v1/datasets/ingest without file (should return error)
+        status, err_res = self.request('/api/v1/datasets/ingest', method='POST', body={'dataset_id': 'humbleworth/registered-domains'})
+        self.assertEqual(status, 500)
+        self.assertFalse(err_res['success'])
+        self.assertIn('Dataset file not found', err_res['message'])
+
