@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from coordination import service as discovery_service
 from main import DEFAULT_DATABASE, normalize
-from intel import init_intel_tables, search_intel, fetch_and_index_url, get_signatures_summary
+from intel import init_intel_tables, search_intel, fetch_and_index_url, get_signatures_summary, format_http_banner
 
 _stats_cache = {}
 _cluster_worker_procs = []
@@ -903,6 +903,12 @@ def handler(database, key):
                         from intel import get_signatures_summary
                         result = {"signatures": get_signatures_summary(db)}
 
+                    elif parsed.path == "/api/v1/intel/facets":
+                        search_q = query.get("q", [""])[0]
+                        sig_filter = query.get("signature", [""])[0]
+                        res_intel = search_intel(db, search_q, signature=sig_filter, page=1, limit=1, with_facets=True)
+                        result = {"facets": res_intel.get("facets", {}), "total": res_intel.get("total", 0)}
+
                     elif parsed.path in ("/api/v1/scanner/recent", "/api/v1/scanner-recent"):
                         try:
                             rows = db.execute("""
@@ -1606,6 +1612,7 @@ def handler(database, key):
 
                     progress_batch = []
                     obs_batch = []
+                    intel_batch = []
                     wp_count = 0
 
                     for r in results:
@@ -1620,6 +1627,25 @@ def handler(database, key):
                             obs_batch.append((import_id, u, json.dumps(ev)))
                         progress_batch.append((u, sc, has_wp, json.dumps(ev), now_iso))
 
+                        if sc > 0:
+                            title = r.get("title", "")
+                            server = r.get("server", "")
+                            sigs = r.get("signatures", [])
+                            banner = r.get("banner", "")
+                            hdrs = r.get("headers", {})
+                            clen = int(r.get("content_length", 0))
+                            html_snip = r.get("html", "")
+                            try:
+                                h_host, _ = normalize(u)
+                            except Exception:
+                                h_host = urlsplit(u).netloc
+                            port = 443 if u.startswith("https") else 80
+                            intel_batch.append((
+                                u, h_host, sc, title, html_snip,
+                                json.dumps(hdrs), json.dumps(sigs), clen,
+                                server, banner, "", "", port, now_iso
+                            ))
+
                     if progress_batch:
                         db_rw.executemany("""
                             INSERT OR REPLACE INTO scan_progress(url, status_code, has_wordpress, evidence, scanned_at)
@@ -1631,6 +1657,26 @@ def handler(database, key):
                             INSERT OR REPLACE INTO observations(import_id, url, evidence)
                             VALUES (?, ?, ?)
                         """, obs_batch)
+
+                    if intel_batch:
+                        init_intel_tables(db_rw)
+                        db_rw.executemany("""
+                            INSERT INTO page_contents(
+                                url, host, status_code, title, html, headers_json, signatures_json,
+                                content_length, server, banner, icon_hash, ip_address, port, scanned_at
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(url) DO UPDATE SET
+                                status_code = excluded.status_code,
+                                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE page_contents.title END,
+                                html = CASE WHEN excluded.html != '' THEN excluded.html ELSE page_contents.html END,
+                                headers_json = excluded.headers_json,
+                                signatures_json = excluded.signatures_json,
+                                content_length = excluded.content_length,
+                                server = CASE WHEN excluded.server != '' THEN excluded.server ELSE page_contents.server END,
+                                banner = CASE WHEN excluded.banner != '' THEN excluded.banner ELSE page_contents.banner END,
+                                scanned_at = excluded.scanned_at
+                        """, intel_batch)
 
                     if lease_id > 0:
                         db_rw.execute("UPDATE cluster_leases SET status = 'completed' WHERE lease_id = ?", (lease_id,))

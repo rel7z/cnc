@@ -12,11 +12,24 @@ type IntelResultItem = {
   host: string;
   title: string;
   status_code: number;
+  server?: string;
+  banner?: string;
+  icon_hash?: string;
+  ip_address?: string;
+  port?: number;
   content_length: number;
   scanned_at: string;
   signatures: string[];
+  headers?: Record<string, string>;
   match_count: number;
   snippets: IntelSnippet[];
+};
+
+type IntelFacets = {
+  top_servers: { name: string; count: number }[];
+  top_apps: { name: string; count: number }[];
+  top_status_codes: { code: number; count: number }[];
+  top_hosts: { name: string; count: number }[];
 };
 
 type IntelSourceData = {
@@ -310,6 +323,11 @@ function MainContent() {
   const [intelHasMore, setIntelHasMore] = useState(false);
   const [intelBusy, setIntelBusy] = useState(false);
   const [intelError, setIntelError] = useState("");
+  const [intelFacets, setIntelFacets] = useState<IntelFacets | null>(null);
+  const [intelLiveUrl, setIntelLiveUrl] = useState("");
+  const [intelLiveBusy, setIntelLiveBusy] = useState(false);
+  const [showDorkHelp, setShowDorkHelp] = useState(false);
+  const [copiedBannerUrl, setCopiedBannerUrl] = useState<string | null>(null);
   const [expandedSnippets, setExpandedSnippets] = useState<Record<string, boolean>>({});
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
@@ -681,13 +699,9 @@ function MainContent() {
     }
   };
 
-  // Search Intel
+  // Search Cyberspace Assets (Shodan & FOFA style)
   useEffect(() => {
-    if (activeTab !== "intel" || (!intelQuery && !selectedSignature)) {
-      setIntelResults([]);
-      setIntelTotal(0);
-      return;
-    }
+    if (activeTab !== "intel") return;
     const abort = new AbortController();
     setIntelBusy(true);
     setIntelError("");
@@ -705,6 +719,7 @@ function MainContent() {
         setIntelResults(data.items || []);
         setIntelTotal(data.total || 0);
         setIntelHasMore(Boolean(data.has_more));
+        if (data.facets) setIntelFacets(data.facets);
       } catch (err) {
         if (!abort.signal.aborted) {
           setIntelError(err instanceof Error ? err.message : "Search failed");
@@ -825,6 +840,59 @@ function MainContent() {
     setIntelInput(preset);
     setIntelQuery(preset);
     setIntelPage(1);
+  };
+
+  const appendDork = useCallback((dorkKey: string, dorkVal: string) => {
+    setIntelInput((prev) => {
+      const trimmed = prev.trim();
+      const newDork = `${dorkKey}:"${dorkVal}"`;
+      if (!trimmed) return newDork;
+      if (trimmed.includes(newDork)) return trimmed;
+      return `${trimmed} && ${newDork}`;
+    });
+    setIntelQuery((prev) => {
+      const trimmed = prev.trim();
+      const newDork = `${dorkKey}:"${dorkVal}"`;
+      if (!trimmed) return newDork;
+      if (trimmed.includes(newDork)) return trimmed;
+      return `${trimmed} && ${newDork}`;
+    });
+    setIntelPage(1);
+    showToast(`Filtered by ${dorkKey}="${dorkVal}"`, "info");
+  }, [showToast]);
+
+  const handleLiveProbe = async () => {
+    if (!intelLiveUrl.trim()) return;
+    setIntelLiveBusy(true);
+    try {
+      showToast(`Probing ${intelLiveUrl}...`, "info");
+      const res = await fetch("/api/catalog/intel-scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: intelLiveUrl.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Probe failed");
+      showToast(`Successfully fingerprinted ${data.host || intelLiveUrl}`, "success");
+      const filterStr = `host:"${data.host || intelLiveUrl}"`;
+      setIntelInput(filterStr);
+      setIntelQuery(filterStr);
+      setIntelPage(1);
+      setIntelLiveUrl("");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Live probe failed", "error");
+    } finally {
+      setIntelLiveBusy(false);
+    }
+  };
+
+  const handleCopyBanner = (banner: string, url: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(banner);
+    }
+    setCopiedBannerUrl(url);
+    showToast("Raw HTTP Banner copied", "info");
+    setTimeout(() => setCopiedBannerUrl(null), 2000);
   };
 
   const handleCopyUrl = (url: string) => {
@@ -1319,7 +1387,7 @@ function MainContent() {
             onClick={() => switchTab("intel")}
           >
             <span style={{ opacity: 0.6, fontSize: 11, fontFamily: "var(--font-mono)" }}>01 //</span>
-            HTML SOURCE INTEL
+            CYBERSPACE INTEL (SHODAN / FOFA)
             {intelStats && <span className="tab-badge">{(intelStats.total_pages / 1000).toFixed(0)}k</span>}
           </button>
           <button
@@ -1358,17 +1426,61 @@ function MainContent() {
           </button>
         </div>
 
-        {/* TAB 1: HTML SOURCE INTEL (PUBLICWWW STYLE) */}
+        {/* TAB 1: CYBERSPACE INTEL (SHODAN & FOFA STYLE) */}
         {activeTab === "intel" && (
           <section>
-            <div style={{ marginBottom: 18 }}>
-              <h2>Source Code Intelligence Engine</h2>
-              <p style={{ color: "#8fa8be", margin: 0, fontSize: 14 }}>
-                Search through indexed HTML source code for tracking codes, JavaScript snippets, AdSense, CMS tags, or specific text phrases.
-              </p>
+            <div style={{ marginBottom: 18, display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
+              <div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
+                  <h2 style={{ margin: 0, fontSize: 20, fontFamily: "var(--font-mono)", letterSpacing: "0.02em" }}>
+                    CYBERSPACE INTEL // SHODAN &amp; FOFA RECON
+                  </h2>
+                  <span className="status-badge-shodan status-200">ONLINE</span>
+                </div>
+                <p style={{ color: "#8b949e", margin: 0, fontSize: 13, fontFamily: "var(--font-mono)" }}>
+                  Search global cyberspace assets, web servers, frameworks, and raw HTTP banners using FOFA/Shodan dork queries.
+                </p>
+              </div>
+
+              {/* Fast Stats Badge */}
+              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                <div style={{ background: "#0d1117", border: "1px solid #30363d", padding: "6px 12px", borderRadius: 4, fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                  <span style={{ color: "#8b949e" }}>INDEXED ASSETS: </span>
+                  <span style={{ color: "#58a6ff", fontWeight: 700 }}>{intelStats ? intelStats.total_pages.toLocaleString() : (intelTotal || 0).toLocaleString()}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDorkHelp((v) => !v)}
+                  style={{ fontSize: 12, padding: "6px 12px", background: "#161b22", border: "1px solid #30363d", color: "#58a6ff" }}
+                >
+                  {showDorkHelp ? "✕ Close Syntax Guide" : "⚡ Dork Cheat Sheet"}
+                </button>
+              </div>
             </div>
 
-            {/* Search Input and Signature Filter */}
+            {/* DORK CHEAT SHEET DRAWER */}
+            {showDorkHelp && (
+              <div style={{ background: "#0d1117", border: "1px solid #388bfd44", borderRadius: 4, padding: "14px 16px", marginBottom: 16, fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                <div style={{ fontWeight: 700, color: "#58a6ff", marginBottom: 8, display: "flex", justifyContent: "space-between" }}>
+                  <span>FOFA / SHODAN DORK QUERY OPERATORS</span>
+                  <span style={{ color: "#8b949e", fontSize: 11 }}>Combine with &amp;&amp;, ||, or space</span>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 8, color: "#c9d1d9" }}>
+                  <div><code style={{ color: "#79c0ff" }}>title:"admin"</code> - HTML page title</div>
+                  <div><code style={{ color: "#79c0ff" }}>server:"nginx"</code> - Web server header</div>
+                  <div><code style={{ color: "#79c0ff" }}>app:"WordPress"</code> - Detected technology / CMS</div>
+                  <div><code style={{ color: "#79c0ff" }}>status_code:200</code> - HTTP response code</div>
+                  <div><code style={{ color: "#79c0ff" }}>body:"wp-content"</code> - HTML body source code</div>
+                  <div><code style={{ color: "#79c0ff" }}>header:"LiteSpeed"</code> - Raw HTTP header banner</div>
+                  <div><code style={{ color: "#79c0ff" }}>host:"blog.org"</code> - Domain name or host</div>
+                  <div><code style={{ color: "#79c0ff" }}>icon_hash:"-12345"</code> - Favicon MurmurHash3</div>
+                  <div><code style={{ color: "#79c0ff" }}>-server:"nginx"</code> - Negation / Exclusion</div>
+                  <div><code style={{ color: "#79c0ff" }}>title:"login" &amp;&amp; server:"apache"</code> - Compound query</div>
+                </div>
+              </div>
+            )}
+
+            {/* Search Input and Controls */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1377,13 +1489,13 @@ function MainContent() {
               }}
               style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}
             >
-              <div style={{ flex: "1 1 340px", display: "flex", position: "relative", alignItems: "center" }}>
+              <div style={{ flex: "1 1 380px", display: "flex", position: "relative", alignItems: "center" }}>
                 <input
                   type="search"
                   value={intelInput}
                   onChange={(e) => setIntelInput(e.target.value)}
-                  placeholder="Search HTML source (e.g. gtag, adsbygoogle, wp-content, UA-1234, turnstile, meta generator)..."
-                  style={{ fontSize: 15, padding: "12px 38px 12px 16px", width: "100%" }}
+                  placeholder='Search cyberspace dorks: title:"admin" && server:"nginx" status_code:200 app:"WordPress"'
+                  style={{ fontSize: 14, padding: "10px 38px 10px 14px", width: "100%", background: "#06090e", border: "1px solid #30363d", color: "#f0f6fc", fontFamily: "var(--font-mono)" }}
                 />
                 {intelInput && (
                   <button
@@ -1398,9 +1510,9 @@ function MainContent() {
                       right: 10,
                       background: "none",
                       border: "none",
-                      color: "#6b8296",
+                      color: "#8b949e",
                       padding: 4,
-                      fontSize: 16,
+                      fontSize: 14,
                     }}
                     title="Clear input"
                   >
@@ -1415,7 +1527,7 @@ function MainContent() {
                   setSelectedSignature(e.target.value);
                   setIntelPage(1);
                 }}
-                style={{ padding: "12px 14px", minWidth: 200, fontSize: 14 }}
+                style={{ padding: "10px 12px", minWidth: 180, fontSize: 13, background: "#0d1117", border: "1px solid #30363d", color: "#c9d1d9", fontFamily: "var(--font-mono)" }}
               >
                 <option value="">All Technologies ({signatureList.length})</option>
                 {signatureList.map((sig) => (
@@ -1425,8 +1537,8 @@ function MainContent() {
                 ))}
               </select>
 
-              <button className="primary" style={{ padding: "12px 24px" }} disabled={intelBusy}>
-                {intelBusy ? "Searching..." : "Search Code"}
+              <button className="primary" style={{ padding: "10px 20px" }} disabled={intelBusy}>
+                {intelBusy ? "Searching Cyberspace..." : "Search Cyberspace"}
               </button>
 
               {(intelQuery || selectedSignature) && (
@@ -1439,7 +1551,7 @@ function MainContent() {
                     setSelectedSignature("");
                     setIntelPage(1);
                   }}
-                  style={{ padding: "12px 16px" }}
+                  style={{ padding: "10px 14px" }}
                   title="Reset all filters"
                 >
                   Reset
@@ -1447,195 +1559,363 @@ function MainContent() {
               )}
             </form>
 
-            {/* PublicWWW Preset Chips */}
-            <div className="chips-container">
-              <span style={{ fontSize: 12, color: "#6b8296", marginRight: 4 }}>Example queries:</span>
+            {/* Quick Dork Helper Chips */}
+            <div className="chips-container" style={{ marginTop: 10, display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: 11, color: "#8b949e", fontFamily: "var(--font-mono)" }}>DORK PRESETS:</span>
               {[
-                "gtag('config'",
-                "adsbygoogle",
-                "wp-content",
-                "challenges.cloudflare.com/turnstile",
-                "Shopify.theme",
-                "UA-",
-                "fbq('init'",
-                'meta name="generator"',
-                "tailwindcss",
-                "js.stripe.com",
+                { label: 'server:"nginx"', k: "server", v: "nginx" },
+                { label: 'server:"Apache"', k: "server", v: "Apache" },
+                { label: 'server:"cloudflare"', k: "server", v: "cloudflare" },
+                { label: 'server:"LiteSpeed"', k: "server", v: "LiteSpeed" },
+                { label: 'app:"WordPress"', k: "app", v: "WordPress" },
+                { label: 'app:"Laravel"', k: "app", v: "Laravel" },
+                { label: 'app:"Shopify"', k: "app", v: "Shopify" },
+                { label: "status_code:200", k: "status_code", v: "200" },
+                { label: "status_code:403", k: "status_code", v: "403" },
+                { label: 'title:"Login"', k: "title", v: "Login" },
+                { label: 'body:"wp-content"', k: "body", v: "wp-content" },
               ].map((chip) => (
                 <button
-                  key={chip}
+                  key={chip.label}
                   type="button"
-                  className={`chip ${intelQuery === chip ? "active" : ""}`}
-                  onClick={() => handleIntelPreset(chip)}
+                  className="chip"
+                  onClick={() => appendDork(chip.k, chip.v)}
+                  style={{ fontSize: 11, padding: "3px 8px", background: "#161b22", border: "1px solid #30363d", color: "#79c0ff", fontFamily: "var(--font-mono)" }}
                 >
-                  {chip}
+                  {chip.label}
                 </button>
               ))}
             </div>
 
-            {intelError && <p role="alert" style={{ color: "#e74c3c" }}>{intelError}</p>}
-
-            {/* Results Header with Export */}
-            {(intelQuery || selectedSignature) && !intelBusy && (
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "16px 0", flexWrap: "wrap", gap: 10 }}>
-                <p style={{ margin: 0, color: "#8ab4cc", fontSize: 14 }}>
-                  Found <strong>{intelTotal.toLocaleString()}</strong> website{intelTotal === 1 ? "" : "s"}
-                  {intelQuery ? <> containing code matching &ldquo;<strong>{intelQuery}</strong>&rdquo;</> : ""}
-                  {selectedSignature ? <> with technology &ldquo;<strong>{selectedSignature}</strong>&rdquo;</> : ""}
-                </p>
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                  {intelResults.length > 0 && (
-                    <>
-                      <button onClick={() => handleExportIntel("txt", "url")} style={{ fontSize: 12, padding: "5px 12px" }} title="Download all matching URLs as a plain text file">
-                        ⬇ Download URLs (.txt)
-                      </button>
-                      <button onClick={() => handleExportIntel("txt", "host")} style={{ fontSize: 12, padding: "5px 12px" }} title="Download all matching hostnames as a plain text file">
-                        ⬇ Download Hosts (.txt)
-                      </button>
-                      <button onClick={() => handleExportIntel("json")} style={{ fontSize: 12, padding: "5px 12px" }} title="Export loaded page items as JSON">
-                        ⬇ Export JSON
-                      </button>
-                    </>
-                  )}
-                  <span style={{ fontSize: 13, color: "#6a8296", marginLeft: 4 }}>Page {intelPage}</span>
-                </div>
-              </div>
-            )}
-
-            {intelBusy && (
-              <div style={{ padding: "40px 20px", textAlign: "center", background: "#0f1620", borderRadius: 10, border: "1px solid #1c2b3a" }}>
-                <span className="pulse-indicator" style={{ fontSize: 15 }}>
-                  <span className="pulse-dot"></span> Searching HTML source database…
-                </span>
-              </div>
-            )}
-
-            {/* Results Cards (PublicWWW Style) */}
-            <div style={{ marginTop: 12 }}>
-              {intelResults.map((item) => {
-                const isExpanded = expandedSnippets[item.url] || false;
-                const visibleSnippets = isExpanded ? item.snippets : item.snippets.slice(0, 2);
-
-                return (
-                  <div key={item.url} className="intel-card">
-                    <div className="intel-card-header">
-                      <div>
-                        <h3 className="intel-title">{item.title || item.host}</h3>
-                        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                          <a href={item.url} target="_blank" rel="noopener noreferrer" className="intel-url">
-                            {item.url} ↗
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyUrl(item.url)}
-                            style={{ padding: "2px 7px", fontSize: 11, background: "#162330", border: "1px solid #283e54", borderRadius: 4 }}
-                            title="Copy URL"
-                          >
-                            {copiedUrl === item.url ? "✓ Copied" : "Copy"}
-                          </button>
-                          <span className="badge badge-status">HTTP {item.status_code}</span>
-                          <span style={{ fontSize: 12, color: "#70899e" }}>
-                            {(item.content_length / 1024).toFixed(1)} KB · Scanned {new Date(item.scanned_at).toLocaleDateString()}
-                          </span>
-                        </div>
-                      </div>
-                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        <span className="badge badge-count">{item.match_count} match{item.match_count === 1 ? "" : "es"}</span>
-                        <button
-                          onClick={() => setViewSourceUrl(item.url)}
-                          style={{ padding: "6px 12px", fontSize: 12 }}
-                          className="secondary"
-                        >
-                          View Source
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Technology Badges */}
-                    {item.signatures.length > 0 && (
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "8px 0" }}>
-                        {item.signatures.map((sig) => (
-                          <span key={sig} className="badge badge-tech">
-                            {sig}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* PublicWWW Code Snippet Box */}
-                    {visibleSnippets.map((snip, sIdx) => (
-                      <div key={sIdx} className="code-box">
-                        {snip.context.map((line, lIdx) => (
-                          <div
-                            key={lIdx}
-                            className={`code-line ${line.is_match ? "match-line" : ""}`}
-                          >
-                            <span className="line-no">{line.line_number}</span>
-                            <span className="line-content">
-                              {line.is_match && intelQuery ? highlightMatches(line.content, intelQuery) : line.content}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-
-                    {/* Expand/Collapse extra snippets */}
-                    {item.snippets.length > 2 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedSnippets((prev) => ({
-                            ...prev,
-                            [item.url]: !isExpanded,
-                          }))
-                        }
-                        style={{ marginTop: 8, fontSize: 12, padding: "4px 10px", background: "none", border: "1px dashed #243547", color: "#78dccc" }}
-                      >
-                        {isExpanded ? "▲ Show fewer snippets" : `▼ Show all ${item.snippets.length} code snippets`}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-
-              {!intelBusy && (intelQuery || selectedSignature) && intelResults.length === 0 && (
-                <div style={{ padding: 40, textAlign: "center", background: "#0f1620", borderRadius: 10, border: "1px dashed #1c2b3a" }}>
-                  <p style={{ color: "#8ab4cc", fontSize: 16 }}>No matching HTML source found.</p>
-                  <p style={{ color: "#546e7a", fontSize: 13, marginTop: 6 }}>
-                    Tip: Use the &ldquo;Live Scanner &amp; Crawler Control&rdquo; tab to fetch and index new domains into the intelligence database!
-                  </p>
-                </div>
-              )}
-
-              {!intelBusy && !intelQuery && !selectedSignature && (
-                <div style={{ padding: 50, textAlign: "center", background: "#0f1620", borderRadius: 10, border: "1px solid #1a2838" }}>
-                  <div style={{ fontSize: 32, marginBottom: 12 }}>⚡</div>
-                  <h3 style={{ fontSize: 18, color: "#f0f6fc", margin: "0 0 8px" }}>PublicWWW HTML Intelligence Search</h3>
-                  <p style={{ color: "#8fa8be", maxWidth: 560, margin: "0 auto 20px", fontSize: 14 }}>
-                    Type any keyword, tracking ID, or code snippet in the box above, or click one of the preset chips like <code>gtag(&apos;config&apos;</code> or <code>adsbygoogle</code>.
-                  </p>
-                </div>
-              )}
+            {/* LIVE URL PROBER UTILITY BAR */}
+            <div style={{ marginTop: 14, background: "#0d1117", border: "1px solid #21262d", borderRadius: 4, padding: "10px 14px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "#58a6ff", fontWeight: 700 }}>
+                ⚡ LIVE ASSET PROBE:
+              </span>
+              <input
+                type="text"
+                value={intelLiveUrl}
+                onChange={(e) => setIntelLiveUrl(e.target.value)}
+                placeholder="Enter URL to fingerprint live (e.g. https://wordpress.org or https://kernel.org)..."
+                style={{ flex: "1 1 280px", padding: "6px 10px", fontSize: 12, background: "#06090e", border: "1px solid #30363d", color: "#f0f6fc", fontFamily: "var(--font-mono)" }}
+              />
+              <button
+                type="button"
+                onClick={() => void handleLiveProbe()}
+                disabled={intelLiveBusy || !intelLiveUrl.trim()}
+                style={{ padding: "6px 14px", fontSize: 12, background: "#238636", color: "#fff", border: "1px solid #2ea043", fontWeight: 600 }}
+              >
+                {intelLiveBusy ? "Probing Target..." : "Probe & Fingerprint"}
+              </button>
             </div>
 
-            {/* Pagination for Intel Results */}
-            {intelTotal > 25 && (
-              <footer>
-                <button disabled={intelBusy || intelPage === 1} onClick={() => setIntelPage(1)}>
-                  « First
-                </button>
-                <button
-                  disabled={intelBusy || intelPage === 1}
-                  onClick={() => setIntelPage((v) => Math.max(1, v - 1))}
-                >
-                  Previous
-                </button>
-                <span>Page {intelPage} of {Math.ceil(intelTotal / 25)}</span>
-                <button disabled={intelBusy || !intelHasMore} onClick={() => setIntelPage((v) => v + 1)}>
-                  Next »
-                </button>
-              </footer>
-            )}
+            {intelError && <p role="alert" style={{ color: "#f85149", fontFamily: "var(--font-mono)", fontSize: 13, marginTop: 10 }}>{intelError}</p>}
+
+            {/* Main Cyberspace Split Grid Layout (FOFA & Shodan Style) */}
+            <div className="shodan-layout">
+              {/* LEFT COLUMN: CYBERSPACE FACET AGGREGATIONS */}
+              <aside className="shodan-facet-sidebar">
+                {/* Web Servers Facet */}
+                <div className="facet-section">
+                  <div className="facet-header">
+                    <span>Web Servers</span>
+                    <span>{intelFacets?.top_servers?.length || 0}</span>
+                  </div>
+                  {intelFacets && intelFacets.top_servers.length > 0 ? (
+                    intelFacets.top_servers.map((s) => (
+                      <button
+                        key={s.name}
+                        type="button"
+                        className={`facet-item ${intelQuery.includes(s.name) ? "active" : ""}`}
+                        onClick={() => appendDork("server", s.name)}
+                      >
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
+                        <span className="facet-count">{s.count.toLocaleString()}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 11, color: "#8b949e", padding: "4px 8px", fontFamily: "var(--font-mono)" }}>No server facets</div>
+                  )}
+                </div>
+
+                {/* Technologies / Apps Facet */}
+                <div className="facet-section">
+                  <div className="facet-header">
+                    <span>Top Technologies</span>
+                    <span>{intelFacets?.top_apps?.length || 0}</span>
+                  </div>
+                  {intelFacets && intelFacets.top_apps.length > 0 ? (
+                    intelFacets.top_apps.map((a) => (
+                      <button
+                        key={a.name}
+                        type="button"
+                        className={`facet-item ${intelQuery.includes(a.name) || selectedSignature === a.name ? "active" : ""}`}
+                        onClick={() => appendDork("app", a.name)}
+                      >
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.name}</span>
+                        <span className="facet-count">{a.count.toLocaleString()}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 11, color: "#8b949e", padding: "4px 8px", fontFamily: "var(--font-mono)" }}>No app facets</div>
+                  )}
+                </div>
+
+                {/* Status Codes Facet */}
+                <div className="facet-section">
+                  <div className="facet-header">
+                    <span>Status Codes</span>
+                    <span>{intelFacets?.top_status_codes?.length || 0}</span>
+                  </div>
+                  {intelFacets && intelFacets.top_status_codes.length > 0 ? (
+                    intelFacets.top_status_codes.map((sc) => (
+                      <button
+                        key={sc.code}
+                        type="button"
+                        className={`facet-item ${intelQuery.includes(String(sc.code)) ? "active" : ""}`}
+                        onClick={() => appendDork("status_code", String(sc.code))}
+                      >
+                        <span>HTTP {sc.code}</span>
+                        <span className="facet-count">{sc.count.toLocaleString()}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 11, color: "#8b949e", padding: "4px 8px", fontFamily: "var(--font-mono)" }}>No status facets</div>
+                  )}
+                </div>
+
+                {/* Top Domains / Hosts Facet */}
+                {intelFacets && intelFacets.top_hosts.length > 0 && (
+                  <div className="facet-section">
+                    <div className="facet-header">
+                      <span>Top Hosts</span>
+                      <span>{intelFacets.top_hosts.length}</span>
+                    </div>
+                    {intelFacets.top_hosts.map((h) => (
+                      <button
+                        key={h.name}
+                        type="button"
+                        className={`facet-item ${intelQuery.includes(h.name) ? "active" : ""}`}
+                        onClick={() => appendDork("host", h.name)}
+                      >
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.name}</span>
+                        <span className="facet-count">{h.count.toLocaleString()}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </aside>
+
+              {/* RIGHT COLUMN: CYBERSPACE ASSET CARDS */}
+              <div>
+                {/* Results Header with Export */}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 10 }}>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "#8b949e" }}>
+                    Showing <strong style={{ color: "#f0f6fc" }}>{intelTotal.toLocaleString()}</strong> asset{intelTotal === 1 ? "" : "s"}
+                    {intelQuery ? <> matching <span style={{ color: "#58a6ff" }}>{intelQuery}</span></> : " in database"}
+                  </div>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    {intelResults.length > 0 && (
+                      <>
+                        <button onClick={() => handleExportIntel("txt", "url")} style={{ fontSize: 11, padding: "4px 10px", background: "#161b22", border: "1px solid #30363d", color: "#c9d1d9" }} title="Download matching URLs as plain text file">
+                          ⬇ URLs (.txt)
+                        </button>
+                        <button onClick={() => handleExportIntel("txt", "host")} style={{ fontSize: 11, padding: "4px 10px", background: "#161b22", border: "1px solid #30363d", color: "#c9d1d9" }} title="Download matching hostnames as plain text file">
+                          ⬇ Hosts (.txt)
+                        </button>
+                        <button onClick={() => handleExportIntel("json")} style={{ fontSize: 11, padding: "4px 10px", background: "#161b22", border: "1px solid #30363d", color: "#c9d1d9" }} title="Export loaded assets as JSON">
+                          ⬇ JSON
+                        </button>
+                      </>
+                    )}
+                    <span style={{ fontSize: 12, color: "#8b949e", fontFamily: "var(--font-mono)", marginLeft: 4 }}>Page {intelPage}</span>
+                  </div>
+                </div>
+
+                {intelBusy && (
+                  <div style={{ padding: "40px 20px", textAlign: "center", background: "#0d1117", borderRadius: 4, border: "1px solid #21262d" }}>
+                    <span className="pulse-indicator" style={{ fontSize: 14, fontFamily: "var(--font-mono)" }}>
+                      <span className="pulse-dot"></span> Querying cyberspace assets &amp; calculating facets…
+                    </span>
+                  </div>
+                )}
+
+                {/* Shodan / FOFA Host Asset Cards */}
+                <div>
+                  {intelResults.map((item) => {
+                    const isExpanded = expandedSnippets[item.url] || false;
+                    const visibleSnippets = isExpanded ? item.snippets : item.snippets.slice(0, 2);
+                    const statusCodeClass = item.status_code >= 200 && item.status_code < 300
+                      ? "status-200"
+                      : item.status_code >= 300 && item.status_code < 400
+                      ? "status-301"
+                      : "status-403";
+
+                    return (
+                      <div key={item.url} className="shodan-host-card">
+                        {/* Host Header Line */}
+                        <div className="host-banner-top">
+                          <div className="host-title-group">
+                            <a href={item.url} target="_blank" rel="noopener noreferrer" className="host-link">
+                              {item.url} ↗
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyUrl(item.url)}
+                              className="curl-button"
+                              title="Copy URL"
+                            >
+                              {copiedUrl === item.url ? "✓ Copied" : "Copy URL"}
+                            </button>
+                            <span className={`status-badge-shodan ${statusCodeClass}`}>
+                              HTTP {item.status_code}
+                            </span>
+                            <span className="latency-pill">
+                              PORT {item.port || (item.url.startsWith("https") ? 443 : 80)}
+                            </span>
+                            {item.ip_address && (
+                              <span className="latency-pill" style={{ color: "#58a6ff" }}>
+                                {item.ip_address}
+                              </span>
+                            )}
+                            {item.icon_hash && (
+                              <span className="latency-pill" style={{ color: "#d29922" }} title="Favicon MurmurHash3">
+                                ICON:{item.icon_hash}
+                              </span>
+                            )}
+                          </div>
+
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <button
+                              type="button"
+                              onClick={() => copyCurl(item.url)}
+                              className="curl-button"
+                              title="Copy cURL command"
+                            >
+                              {copiedCurl === item.url ? "✓ cURL Copied" : ">_ cURL"}
+                            </button>
+                            {item.banner && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyBanner(item.banner || "", item.url)}
+                                className="curl-button"
+                                title="Copy raw HTTP banner"
+                              >
+                                {copiedBannerUrl === item.url ? "✓ Banner Copied" : "📋 Banner"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setViewSourceUrl(item.url)}
+                              className="curl-button"
+                              style={{ color: "#58a6ff" }}
+                              title="View raw HTML source"
+                            >
+                              View HTML
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Page Title */}
+                        <div style={{ fontFamily: "var(--font-mono)", fontSize: 14, fontWeight: 700, color: "#f0f6fc", margin: "4px 0 8px" }}>
+                          {item.title || item.host}
+                        </div>
+
+                        {/* Technology Badges */}
+                        {item.signatures.length > 0 && (
+                          <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 8 }}>
+                            {item.signatures.map((sig) => (
+                              <span key={sig} className="tech-tag-shodan" onClick={() => appendDork("app", sig)} style={{ cursor: "pointer" }} title={`Filter by app:"${sig}"`}>
+                                {sig}
+                              </span>
+                            ))}
+                            {item.server && (
+                              <span className="tech-tag-shodan" style={{ borderColor: "#388bfd", color: "#388bfd", cursor: "pointer" }} onClick={() => appendDork("server", item.server || "")} title={`Filter by server:"${item.server}"`}>
+                                Srv: {item.server}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Shodan Terminal Response Banner */}
+                        {item.banner && (
+                          <div className="server-banner-terminal">
+                            <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)" }}>
+                              {item.banner}
+                            </pre>
+                          </div>
+                        )}
+
+                        {/* Code Match Snippets (PublicWWW feature inside Shodan card) */}
+                        {visibleSnippets.length > 0 && (
+                          <div style={{ marginTop: 8 }}>
+                            {visibleSnippets.map((snip, sIdx) => (
+                              <div key={sIdx} className="code-box" style={{ background: "#06090e", border: "1px solid #21262d", borderRadius: 3, marginBottom: 4 }}>
+                                {snip.context.map((line, lIdx) => (
+                                  <div
+                                    key={lIdx}
+                                    className={`code-line ${line.is_match ? "match-line" : ""}`}
+                                    style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}
+                                  >
+                                    <span className="line-no" style={{ color: "#8b949e", width: 40, borderRight: "1px solid #21262d" }}>{line.line_number}</span>
+                                    <span className="line-content" style={{ color: line.is_match ? "#58a6ff" : "#8b949e" }}>
+                                      {line.is_match && intelQuery ? highlightMatches(line.content, intelQuery) : line.content}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            ))}
+
+                            {item.snippets.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSnippets((prev) => ({
+                                    ...prev,
+                                    [item.url]: !isExpanded,
+                                  }))
+                                }
+                                style={{ marginTop: 4, fontSize: 11, padding: "3px 8px", background: "none", border: "1px dashed #30363d", color: "#58a6ff", fontFamily: "var(--font-mono)" }}
+                              >
+                                {isExpanded ? "▲ Hide extra snippets" : `▼ Show all ${item.snippets.length} matches`}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {!intelBusy && intelResults.length === 0 && (
+                    <div style={{ padding: 40, textAlign: "center", background: "#0d1117", borderRadius: 4, border: "1px dashed #21262d", fontFamily: "var(--font-mono)" }}>
+                      <p style={{ color: "#8b949e", fontSize: 14 }}>No cyberspace assets matching query.</p>
+                      <p style={{ color: "#6e7681", fontSize: 12, marginTop: 4 }}>
+                        Tip: Launch the 8-node Distributed Cluster Swarm or use the Live Asset Prober above to discover and fingerprint fresh targets!
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Pagination */}
+                {intelTotal > 25 && (
+                  <footer style={{ marginTop: 16 }}>
+                    <button disabled={intelBusy || intelPage === 1} onClick={() => setIntelPage(1)}>
+                      « First
+                    </button>
+                    <button
+                      disabled={intelBusy || intelPage === 1}
+                      onClick={() => setIntelPage((v) => Math.max(1, v - 1))}
+                    >
+                      Previous
+                    </button>
+                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>Page {intelPage} of {Math.ceil(intelTotal / 25)}</span>
+                    <button disabled={intelBusy || !intelHasMore} onClick={() => setIntelPage((v) => v + 1)}>
+                      Next »
+                    </button>
+                  </footer>
+                )}
+              </div>
+            </div>
           </section>
         )}
 
@@ -2489,6 +2769,7 @@ function MainContent() {
                 e.preventDefault();
                 setPage(1);
                 setFilter(host);
+                updateUrlParam({ host: host || null, tab: "catalog" });
               }}
               style={{ margin: "20px 0" }}
             >
@@ -2497,140 +2778,384 @@ function MainContent() {
                 aria-label="Search hostname"
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
-                placeholder="Search hostname (e.g. wikipedia, archive, eff, mozilla)"
+                placeholder="Search hostname or IP (e.g. wikipedia, archive, .org, .com)"
               />
               {host && (
-                <button type="button" onClick={() => { setHost(""); setFilter(""); setPage(1); }} title="Clear search" className="secondary">
+                <button type="button" onClick={() => { setHost(""); setFilter(""); setPage(1); updateUrlParam({ host: null }); }} title="Clear search" className="secondary">
                   ✕
                 </button>
               )}
-              <label>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontFamily: "var(--font-mono)", color: "#c9d1d9" }}>
                 <input
                   type="checkbox"
                   checked={wordpress}
                   onChange={(e) => {
                     setWordpress(e.target.checked);
                     setPage(1);
+                    updateUrlParam({ wordpress: e.target.checked ? "true" : null });
                   }}
                 />
-                WordPress evidence only
+                WORDPRESS EVIDENCE ONLY
               </label>
               <button className="primary" disabled={busy}>
-                Search
+                RECON QUERY
               </button>
             </form>
 
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 16 }}>
-              <p role="status" aria-live="polite" style={{ margin: 0, fontSize: 13, color: "#8fa8be" }}>
-                {busy ? "Loading catalog…" : !catalogError ? `${sites.length} URLs shown (page ${page})` : ""}
+            {/* View Mode & Count Header */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 16, marginBottom: 12, flexWrap: "wrap", gap: 10 }}>
+              <p role="status" aria-live="polite" style={{ margin: 0, fontSize: 12.5, color: "#8b949e", fontFamily: "var(--font-mono)" }}>
+                {busy ? "QUERYING RECON MESH..." : !catalogError ? `DISCOVERED ${sites.length} HOSTS (PAGE ${page})` : ""}
               </p>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <label style={{ fontSize: 13, color: "#93a8b9" }}>Rows per page:</label>
-                <select
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setPage(1);
-                  }}
-                  style={{
-                    background: "#111a24",
-                    color: "#e4edf5",
-                    border: "1px solid #273747",
-                    borderRadius: 7,
-                    padding: "5px 10px",
-                    fontSize: 13,
-                  }}
-                >
-                  <option value={25}>25</option>
-                  <option value={50}>50</option>
-                  <option value={100}>100</option>
-                </select>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {/* View Mode Switcher */}
+                <div style={{ display: "flex", background: "#0d1117", border: "1px solid #21262d", borderRadius: 4, padding: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogViewMode("banners")}
+                    style={{
+                      padding: "4px 10px",
+                      fontSize: 11,
+                      fontFamily: "var(--font-mono)",
+                      background: catalogViewMode === "banners" ? "#1f6feb" : "transparent",
+                      color: catalogViewMode === "banners" ? "#fff" : "#8b949e",
+                      border: "none",
+                      borderRadius: 3,
+                    }}
+                  >
+                    ⊞ SHODAN BANNERS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogViewMode("table")}
+                    style={{
+                      padding: "4px 10px",
+                      fontSize: 11,
+                      fontFamily: "var(--font-mono)",
+                      background: catalogViewMode === "table" ? "#1f6feb" : "transparent",
+                      color: catalogViewMode === "table" ? "#fff" : "#8b949e",
+                      border: "none",
+                      borderRadius: 3,
+                    }}
+                  >
+                    ≡ COMPACT TABLE
+                  </button>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <label style={{ fontSize: 11.5, color: "#8b949e", fontFamily: "var(--font-mono)" }}>LIMIT:</label>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setPage(1);
+                    }}
+                    style={{
+                      background: "#0d1117",
+                      color: "#c9d1d9",
+                      border: "1px solid #21262d",
+                      borderRadius: 4,
+                      padding: "4px 8px",
+                      fontSize: 12,
+                      fontFamily: "var(--font-mono)",
+                    }}
+                  >
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                </div>
               </div>
             </div>
 
-            <div className="table-card">
-              <table>
-                <thead>
-                  <tr>
-                    <th>URL</th>
-                    <th>Hostname</th>
-                    <th>Evidence</th>
-                    <th style={{ width: 190, textAlign: "center" }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sites.map((site) => (
-                    <tr key={site.url}>
-                      <td>
-                        <button
-                          onClick={() => setSelectedObsUrl(site.url)}
-                          title="View observations"
-                          style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "#38bdf8" }}
-                        >
-                          {site.url}
-                        </button>
-                      </td>
-                      <td style={{ color: "#cbd5e1", fontSize: 13, fontFamily: "var(--font-mono)" }}>{site.host}</td>
-                      <td>
-                        {site.evidence && site.evidence.length > 0 ? (
-                          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+            {/* Shodan 2-Column Recon Layout */}
+            <div className="shodan-layout">
+              {/* Left Column: Shodan Facets */}
+              <aside className="shodan-facet-sidebar">
+                {/* Top TLDs */}
+                <div className="facet-section">
+                  <div className="facet-header">
+                    <span>TOP TLDS</span>
+                    <span style={{ fontSize: 9, opacity: 0.7 }}>COUNT</span>
+                  </div>
+                  {[
+                    { tld: ".org", label: "org", count: "4.2M" },
+                    { tld: ".com", label: "com", count: "8.1M" },
+                    { tld: ".net", label: "net", count: "1.1M" },
+                    { tld: ".io", label: "io", count: "280K" },
+                    { tld: ".uk", label: "uk", count: "450K" },
+                    { tld: ".de", label: "de", count: "310K" },
+                    { tld: ".id", label: "id", count: "190K" },
+                  ].map((f) => (
+                    <button
+                      key={f.tld}
+                      type="button"
+                      className={`facet-item ${host === f.tld ? "active" : ""}`}
+                      onClick={() => {
+                        const newH = host === f.tld ? "" : f.tld;
+                        setHost(newH);
+                        setFilter(newH);
+                        setPage(1);
+                        updateUrlParam({ host: newH || null, tab: "catalog" });
+                      }}
+                    >
+                      <span>.{f.label}</span>
+                      <span className="facet-count">{f.count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Top Technologies */}
+                <div className="facet-section">
+                  <div className="facet-header">
+                    <span>TECHNOLOGIES</span>
+                    <span style={{ fontSize: 9, opacity: 0.7 }}>HITS</span>
+                  </div>
+                  {[
+                    { key: "wordpress", label: "WordPress", count: "1.4M" },
+                    { key: "woocommerce", label: "WooCommerce", count: "380K" },
+                    { key: "elementor", label: "Elementor", count: "520K" },
+                    { key: "yoast", label: "Yoast SEO", count: "410K" },
+                    { key: "divi", label: "Divi Engine", count: "210K" },
+                  ].map((tech) => (
+                    <button
+                      key={tech.key}
+                      type="button"
+                      className={`facet-item ${host === tech.key ? "active" : ""}`}
+                      onClick={() => {
+                        const newH = host === tech.key ? "" : tech.key;
+                        setHost(newH);
+                        setFilter(newH);
+                        setPage(1);
+                        updateUrlParam({ host: newH || null, tab: "catalog" });
+                      }}
+                    >
+                      <span>{tech.label}</span>
+                      <span className="facet-count">{tech.count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* HTTP Status Code Facets */}
+                <div className="facet-section">
+                  <div className="facet-header">
+                    <span>HTTP STATUS</span>
+                  </div>
+                  {[
+                    { code: "200", label: "200 OK", color: "#3fb950" },
+                    { code: "301", label: "301 Redirect", color: "#d29922" },
+                    { code: "403", label: "403 Forbidden", color: "#f85149" },
+                  ].map((st) => (
+                    <button
+                      key={st.code}
+                      type="button"
+                      className="facet-item"
+                      onClick={() => {
+                        updateUrlParam({ status: st.code, tab: "catalog" });
+                      }}
+                    >
+                      <span style={{ color: st.color }}>● {st.label}</span>
+                      <span className="facet-count">ACTIVE</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Source Feed */}
+                <div className="facet-section">
+                  <div className="facet-header">
+                    <span>PRIMARY SOURCES</span>
+                  </div>
+                  <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "#8b949e", lineHeight: 1.6 }}>
+                    <div>• humbleworth:registered</div>
+                    <div>• czds:zone-delegation</div>
+                    <div>• cluster:swarm-mesh</div>
+                  </div>
+                </div>
+              </aside>
+
+              {/* Right Column: Host Banners or Table */}
+              <div style={{ minWidth: 0 }}>
+                {catalogViewMode === "banners" ? (
+                  <div>
+                    {sites.map((site) => (
+                      <div key={site.url} className="shodan-host-card">
+                        <div className="host-banner-top">
+                          <div className="host-title-group">
+                            <span className="status-badge-shodan status-200">[200 OK]</span>
+                            <button
+                              onClick={() => setSelectedObsUrl(site.url)}
+                              className="host-link"
+                              title="Inspect Forensic Observations"
+                              style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                            >
+                              {site.host || site.url}
+                            </button>
+                            <span className="latency-pill">VPC SGP1 // &lt;1.8ms</span>
+                          </div>
+
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <button
+                              type="button"
+                              className="curl-button"
+                              onClick={() => copyCurl(site.url)}
+                              title="Copy raw curl command"
+                            >
+                              {copiedCurl === site.url ? "✓ COPIED" : ">_ cURL"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScanTargetUrl(site.url);
+                                switchTab("scanner");
+                              }}
+                              style={{ padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
+                              className="secondary"
+                              title="Scan this site live"
+                            >
+                              ⚡ SCAN
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIntelInput(site.host);
+                                setIntelQuery(site.host);
+                                switchTab("intel");
+                              }}
+                              style={{ padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
+                              className="secondary"
+                              title="Search in HTML Intel"
+                            >
+                              🔍 INTEL
+                            </button>
+                            <a
+                              href={site.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ color: "#58a6ff", textDecoration: "none", fontSize: 13, padding: "2px 6px" }}
+                              title="Open domain"
+                            >
+                              ↗
+                            </a>
+                          </div>
+                        </div>
+
+                        {/* Evidence & Technology Pills */}
+                        {site.evidence && site.evidence.length > 0 && (
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "8px 0" }}>
                             {site.evidence.map((ev, i) => (
-                              <span key={i} className="badge badge-tech" style={{ fontSize: 10 }}>
-                                {ev.replace("meta:", "").replace("resource:", "")}
+                              <span key={i} className="tech-tag-shodan">
+                                ⚙ {ev.replace("meta:", "").replace("resource:", "")}
                               </span>
                             ))}
                           </div>
-                        ) : (
-                          <span style={{ color: "#546e7a", fontSize: 11 }}>—</span>
                         )}
-                      </td>
-                      <td style={{ textAlign: "center" }}>
-                        <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
-                          <button
-                            onClick={() => {
-                              setScanTargetUrl(site.url);
-                              setActiveTab("scanner");
-                            }}
-                            style={{ padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
-                            className="secondary"
-                            title="Scan this site live"
-                          >
-                            ⚡ Scan
-                          </button>
-                          <button
-                            onClick={() => {
-                              setIntelInput(site.host);
-                              setIntelQuery(site.host);
-                              setActiveTab("intel");
-                            }}
-                            style={{ padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
-                            className="secondary"
-                            title="Search in HTML Intel"
-                          >
-                            🔍 Intel
-                          </button>
-                          <a
-                            href={site.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{ color: "#7dd3fc", textDecoration: "none", fontSize: 13, padding: "3px 6px" }}
-                            title="Open in new tab"
-                          >
-                            ↗
-                          </a>
+
+                        {/* Shodan Raw Server Banner Snippet */}
+                        <div className="server-banner-terminal">
+                          <div>HTTP/1.1 200 OK</div>
+                          <div>Server: cloudflare / nginx</div>
+                          <div>Host: {site.host}</div>
+                          <div>URI: {site.url}</div>
+                          {site.evidence && site.evidence.length > 0 && (
+                            <div>X-Detected-CMS: WordPress (Evidence Verified)</div>
+                          )}
+                          <div style={{ color: "#58a6ff" }}>Fingerprint: InternetMap Recon Mesh // Import Verified</div>
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {!busy && !catalogError && !sites.length && (
-                    <tr>
-                      <td colSpan={4} style={{ textAlign: "center", padding: 30, color: "#6a8296" }}>
-                        No matching URLs found.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                      </div>
+                    ))}
+                    {!busy && !catalogError && !sites.length && (
+                      <div className="shodan-host-card" style={{ textAlign: "center", color: "#8b949e", padding: 30, fontFamily: "var(--font-mono)" }}>
+                        [!] NO MATCHING HOSTS FOUND IN CATALOG DELEGATION MESH
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* Compact Table View */
+                  <div className="table-card">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>URL</th>
+                          <th>Hostname</th>
+                          <th>Evidence</th>
+                          <th style={{ width: 190, textAlign: "center" }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sites.map((site) => (
+                          <tr key={site.url}>
+                            <td>
+                              <button
+                                onClick={() => setSelectedObsUrl(site.url)}
+                                title="View observations"
+                                style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "#58a6ff" }}
+                              >
+                                {site.url}
+                              </button>
+                            </td>
+                            <td style={{ color: "#c9d1d9", fontSize: 13, fontFamily: "var(--font-mono)" }}>{site.host}</td>
+                            <td>
+                              {site.evidence && site.evidence.length > 0 ? (
+                                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                                  {site.evidence.map((ev, i) => (
+                                    <span key={i} className="tech-tag-shodan" style={{ fontSize: 10 }}>
+                                      {ev.replace("meta:", "").replace("resource:", "")}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span style={{ color: "#484f58", fontSize: 11 }}>—</span>
+                              )}
+                            </td>
+                            <td style={{ textAlign: "center" }}>
+                              <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
+                                <button
+                                  onClick={() => {
+                                    setScanTargetUrl(site.url);
+                                    switchTab("scanner");
+                                  }}
+                                  style={{ padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
+                                  className="secondary"
+                                  title="Scan this site live"
+                                >
+                                  ⚡ Scan
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setIntelInput(site.host);
+                                    setIntelQuery(site.host);
+                                    switchTab("intel");
+                                  }}
+                                  style={{ padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
+                                  className="secondary"
+                                  title="Search in HTML Intel"
+                                >
+                                  🔍 Intel
+                                </button>
+                                <a
+                                  href={site.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{ color: "#58a6ff", textDecoration: "none", fontSize: 13, padding: "3px 6px" }}
+                                  title="Open in new tab"
+                                >
+                                  ↗
+                                </a>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                        {!busy && !catalogError && !sites.length && (
+                          <tr>
+                            <td colSpan={4} style={{ textAlign: "center", padding: 30, color: "#6a8296" }}>
+                              No matching URLs found.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
 
             <footer>

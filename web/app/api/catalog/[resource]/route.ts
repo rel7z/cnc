@@ -28,6 +28,7 @@ const ALLOWED = [
   "intel-source",
   "intel-stats",
   "intel-signatures",
+  "intel-facets",
   "intel-scan",
   "intel-status",
   "scanner",

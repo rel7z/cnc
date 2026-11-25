@@ -118,6 +118,58 @@ class IntelTests(unittest.TestCase):
         self.assertEqual(res_empty["total"], 0)
         self.assertEqual(len(res_empty["items"]), 0)
 
+    def test_shodan_banner_and_favicon_hash(self):
+        from intel import format_http_banner, calculate_favicon_hash, murmurhash3_32
+        # Test MurmurHash3
+        self.assertEqual(murmurhash3_32(b"hello world"), 1586663183)
+        fav_hash = calculate_favicon_hash(b"\x00\x00\x01\x00\x01\x00\x10\x10")
+        self.assertTrue(len(fav_hash) > 0)
+
+        # Test Shodan banner formatting
+        banner = format_http_banner(200, {"server": "nginx/1.24", "content-type": "text/html"})
+        self.assertIn("HTTP/1.1 200 OK", banner)
+        self.assertIn("Server: nginx/1.24", banner)
+        self.assertIn("Content-Type: text/html", banner)
+
+    def test_fofa_dork_queries_and_facets(self):
+        from intel import parse_dork_query
+        # Test dork parser
+        dorks = parse_dork_query('title:"WordPress" && server:"nginx" status_code:200 -host:spam.org')
+        fields = {d["field"]: d for d in dorks}
+        self.assertIn("title", fields)
+        self.assertEqual(fields["title"]["value"], "WordPress")
+        self.assertIn("server", fields)
+        self.assertEqual(fields["server"]["value"], "nginx")
+        self.assertIn("status_code", fields)
+        self.assertEqual(fields["status_code"]["value"], "200")
+        self.assertIn("host", fields)
+        self.assertTrue(fields["host"]["negated"])
+
+        # Insert test assets
+        index_page(self.db, "https://nginx-site.org/", "<html><head><title>Secure Portal</title></head><body><h1>Login</h1></body></html>", status_code=200, headers={"server": "nginx/1.22", "x-powered-by": "PHP/8.2"})
+        index_page(self.db, "https://apache-site.org/", "<html><head><title>Apache Test</title></head><body><h1>Index</h1></body></html>", status_code=403, headers={"server": "Apache/2.4"})
+
+        # Search by title dork
+        res_title = search_intel(self.db, 'title:"Secure Portal"')
+        self.assertGreaterEqual(res_title["total"], 1)
+        self.assertEqual(res_title["items"][0]["host"], "nginx-site.org")
+        self.assertEqual(res_title["items"][0]["server"], "nginx/1.22")
+        self.assertIn("Nginx", res_title["items"][0]["signatures"])
+        self.assertIn("PHP", res_title["items"][0]["signatures"])
+
+        # Search by server dork
+        res_server = search_intel(self.db, 'server:Apache status_code:403')
+        self.assertEqual(res_server["total"], 1)
+        self.assertEqual(res_server["items"][0]["host"], "apache-site.org")
+        self.assertEqual(res_server["items"][0]["status_code"], 403)
+
+        # Check facets
+        res_all = search_intel(self.db, "")
+        self.assertIn("facets", res_all)
+        top_servers = [s["name"] for s in res_all["facets"]["top_servers"]]
+        self.assertTrue(any("nginx" in s.lower() for s in top_servers))
+        self.assertTrue(any("apache" in s.lower() for s in top_servers))
+
 
 if __name__ == "__main__":
     unittest.main()

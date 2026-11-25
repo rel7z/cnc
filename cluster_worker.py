@@ -28,6 +28,26 @@ GEN_RE = re.compile(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']WordPr
 THEME_RE = re.compile(r'/wp-content/themes/([a-zA-Z0-9_\-\.]+)/')
 PLUGIN_RE = re.compile(r'/wp-content/plugins/([a-zA-Z0-9_\-\.]+)/')
 
+try:
+    from intel import extract_title, detect_signatures, format_http_banner
+except ImportError:
+    TITLE_RE = re.compile(r'<title[^>]*>(.*?)</title>', re.IGNORECASE | re.DOTALL)
+    def extract_title(h: str) -> str:
+        if not h:
+            return ""
+        m = TITLE_RE.search(h)
+        return m.group(1).strip() if m else ""
+
+    def detect_signatures(h: str, hdrs: dict = None) -> list[str]:
+        return []
+
+    def format_http_banner(sc: int, hdrs: dict) -> str:
+        lines = [f"HTTP/1.1 {sc}"]
+        if hdrs and isinstance(hdrs, dict):
+            for k, v in hdrs.items():
+                lines.append(f"{k}: {v}")
+        return "\r\n".join(lines)
+
 
 def extract_wordpress_evidence(html: str, headers: dict) -> list[str]:
     """Fast extraction of WordPress forensic evidence."""
@@ -205,19 +225,32 @@ async def run_worker(master_url: str, worker_id: str, concurrency: int = 500, ba
             tasks = [bound_check(u) for u in urls]
             probe_results = await asyncio.gather(*tasks)
 
-            # 3. Analyze Findings
+            # 3. Analyze Findings & Cyberspace Asset Fingerprints
             findings = []
             wp_in_batch = 0
             for u, status_code, hdrs, html_str in probe_results:
                 ev = extract_wordpress_evidence(html_str, hdrs)
-                has_wp = 1 if len(ev) > 0 else 0
+                title = extract_title(html_str)
+                server = hdrs.get("server", "").strip() if hdrs else ""
+                signatures = detect_signatures(html_str, hdrs)
+                has_wp = 1 if ("WordPress" in signatures or len(ev) > 0) else 0
                 if has_wp:
                     wp_in_batch += 1
+                banner = format_http_banner(status_code, hdrs)
+                content_len = len(html_str.encode("utf-8", errors="replace")) if html_str else 0
+
                 findings.append({
                     "url": u,
                     "status_code": status_code,
+                    "title": title,
+                    "server": server,
+                    "signatures": signatures,
                     "has_wp": has_wp,
                     "evidence": ev,
+                    "headers": {k: hdrs[k] for k in list(hdrs.keys())[:15]} if hdrs else {},
+                    "banner": banner,
+                    "content_length": content_len,
+                    "html": html_str[:8000] if (has_wp or signatures or status_code == 200) else "",
                 })
 
             elapsed = max(0.01, time.time() - t0)
