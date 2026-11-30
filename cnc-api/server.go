@@ -29,7 +29,6 @@ import (
 // over TCP, exposes an HTTP API for job management, splits input files into
 // chunks, and dispatches tasks to available workers.
 type Server struct {
-	wordpressFinderMu sync.Mutex
 	wordpressFreshMu  sync.Mutex
 	mu                sync.RWMutex
 	workers           map[string]*Worker
@@ -345,7 +344,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/files/", s.handleFilesAPI)
 	mux.HandleFunc("/api/tools", s.handleToolsAPI)
 	mux.HandleFunc("/api/tools/launch", s.handleToolsLaunchAPI)
-	mux.HandleFunc("GET /api/tools/wordpress-generator/status", handleWordPressGeneratorStatus)
+	mux.HandleFunc("GET /api/tools/wordpress-generator/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusGone, map[string]string{"error": "WordPress generator has been removed"})
+	})
 	mux.HandleFunc("/api/discovery/", s.handleDiscoveryAPI)
 	mux.HandleFunc("/api/enum/", s.handleEnumAPI)
 	mux.HandleFunc("/api/tools/wordlists", s.handleToolsWordlistAPI)
@@ -3338,7 +3339,7 @@ func (s *Server) handleToolsLaunchAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ToolID == "wordpress-finder" {
-		s.launchWordPressFinder(w, r, body)
+		writeJSON(w, http.StatusGone, map[string]string{"error": "WordPress generator has been removed"})
 		return
 	}
 
