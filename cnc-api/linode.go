@@ -468,7 +468,9 @@ func (s *Server) localAdminMiddleware(next http.Handler) http.Handler {
 			download := r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/files/") || r.URL.Path == "/download/cnc-worker-linux" || r.URL.Path == "/download/cnc-worker-tools" || r.URL.Path == "/download/cnc-release")
 			scopedProcessor := strings.HasPrefix(r.URL.Path, "/api/processor/attempts/") || strings.HasPrefix(r.URL.Path, "/api/processor/bundles/")
 			scopedEnum := strings.HasPrefix(r.URL.Path, "/api/enum/")
-			if !download && !scopedProcessor && !scopedEnum && !linodeLocalCaller(remote, local) {
+			mergedDrop := r.Method == http.MethodPost && r.URL.Path == "/api/workers/merged-drop"
+			mergedWatch := r.Method == http.MethodGet && r.URL.Path == "/api/workers/merged-watch"
+			if !download && !scopedProcessor && !scopedEnum && !mergedDrop && !mergedWatch && !linodeLocalCaller(remote, local) {
 				http.Error(w, "management requires the local dashboard proxy", http.StatusForbidden)
 				return
 			}

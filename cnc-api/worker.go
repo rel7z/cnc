@@ -64,8 +64,10 @@ type WorkerAgent struct {
 
 	// serverHTTPAddr is set once from the ack message after registration.
 	// Protected by httpAddrMu.
-	httpAddrMu     sync.RWMutex
-	serverHTTPAddr string
+	httpAddrMu       sync.RWMutex
+	serverHTTPAddr   string
+	mergedDropToken  string
+	mergedDropWorker string
 }
 
 type WorkerConfig struct {
@@ -197,6 +199,9 @@ func (w *WorkerAgent) Start() error {
 	if err := os.MkdirAll(w.config.DataDir, 0755); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
+	if err := os.MkdirAll(w.mergedDropDir(), 0700); err != nil {
+		return fmt.Errorf("create Merged drop folder: %w", err)
+	}
 	w.prepareProcessorRecovery()
 	if err := w.connect(); err != nil {
 		return fmt.Errorf("connect to server: %w", err)
@@ -208,7 +213,7 @@ func (w *WorkerAgent) Start() error {
 		return fmt.Errorf("publish safe shutdown capability: %w", err)
 	}
 
-	w.wg.Add(4)
+	w.wg.Add(5)
 	w.mu.RLock()
 	recovered := []*Task{}
 	for _, task := range w.tasks {
@@ -223,6 +228,7 @@ func (w *WorkerAgent) Start() error {
 	go w.messageLoop()
 	go w.statsReporter()
 	go w.publicationDeliveryLoop()
+	go w.mergedDropLoop()
 
 	log.Printf("Worker %s started — server %s  max_tasks=%d",
 		w.config.WorkerID, w.config.ServerAddr, w.config.MaxTasks)
@@ -441,6 +447,8 @@ func (w *WorkerAgent) handleMessage(msg *Message) {
 				fullAddr := "http://" + httpAddr
 				w.httpAddrMu.Lock()
 				w.serverHTTPAddr = fullAddr
+				w.mergedDropToken = ackPayload["merged_drop_token"]
+				w.mergedDropWorker = ackPayload["worker_id"]
 				w.httpAddrMu.Unlock()
 				log.Printf("Server HTTP address set to %s", fullAddr)
 			}

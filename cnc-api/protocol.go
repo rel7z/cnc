@@ -110,6 +110,7 @@ type Worker struct {
 	Registered          time.Time                        `json:"registered"`
 	Metadata            map[string]string                `json:"metadata,omitempty"`
 	SendCh              chan *Message                    `json:"-"` // non-blocking send channel; not serialised
+	mergedDropToken     string
 }
 
 func (w *Worker) supportsWordPressBulk() bool {

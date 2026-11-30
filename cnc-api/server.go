@@ -319,6 +319,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/download/cnc-release", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/opt/cnc/RELEASE") })
 	mux.HandleFunc("/download/cnc-worker-tools", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/opt/cnc/worker-tools.tar.gz") })
 	mux.HandleFunc("/api/workers", s.handleWorkersAPI)
+	mux.HandleFunc("/api/workers/merged-drop", s.handleMergedDrop)
+	mux.HandleFunc("GET /api/workers/merged-watch", s.handleWorkerMergedWatch)
+	mux.HandleFunc("/api/config/merged-watch", s.handleMergedWatchConfig)
 	mux.HandleFunc("/api/workers/deploy", s.handleDeployWorkerAPI)
 	mux.HandleFunc("/api/workers/login", s.handleWorkerLoginAPI)
 	mux.HandleFunc("/download/cnc-worker-linux", s.handleDownloadWorker)
@@ -784,6 +787,7 @@ func (s *Server) handleRegisterWorker(msg *Message, sendCh chan *Message, remote
 	p.Worker.Registered = time.Now()
 	p.Worker.LastSeen = time.Now()
 	p.Worker.Status = WorkerStatusOnline
+	p.Worker.mergedDropToken = newMergedDropToken()
 	p.Worker.SendCh = sendCh
 	s.workers[p.Worker.ID] = &p.Worker
 	workerCopy := p.Worker // copy for broadcast (SendCh is json:"-")
@@ -793,9 +797,10 @@ func (s *Server) handleRegisterWorker(msg *Message, sendCh chan *Message, remote
 
 	// Acknowledge registration — include http_addr so the worker knows the HTTP server address.
 	ack, _ := NewMessage("ack", map[string]string{
-		"status":    "ok",
-		"worker_id": p.Worker.ID,
-		"http_addr": s.config.HTTPAddr,
+		"status":            "ok",
+		"worker_id":         p.Worker.ID,
+		"http_addr":         s.config.HTTPAddr,
+		"merged_drop_token": p.Worker.mergedDropToken,
 	})
 	select {
 	case sendCh <- ack:

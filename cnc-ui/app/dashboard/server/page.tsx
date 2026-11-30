@@ -6,12 +6,13 @@ import { useState } from "react";
 import { Header } from "@/components/dashboard/Header";
 import { ServerTerminal } from "@/components/dashboard/ServerTerminal";
 import { FileManager } from "@/components/dashboard/FileManager";
+import { MergedWatchPanel } from "@/components/dashboard/MergedWatchPanel";
 import { Terminal, Folder, RefreshCw } from "lucide-react";
 import { UpdateServerModal } from "@/components/dashboard/UpdateServerModal";
 import { ControllerBackup } from "@/components/dashboard/ControllerBackup";
 
 export default function ServerPage() {
-  const [activeTab, setActiveTab] = useState<"terminal" | "files" | "linode" | "aws">("terminal");
+  const [activeTab, setActiveTab] = useState<"terminal" | "files" | "watch" | "linode" | "aws">("terminal");
   const [showUpdateModal, setShowUpdateModal] = useState(false);
 
   return (
@@ -45,6 +46,7 @@ export default function ServerPage() {
               <Folder className="w-4 h-4" />
               File Manager
             </button>
+            <button onClick={() => setActiveTab("watch")} className={`px-4 py-2 rounded-md text-sm ${activeTab === "watch" ? "bg-gray-800 text-white" : "text-gray-300 hover:bg-gray-800"}`}>Merged Watch</button>
             <button onClick={() => setActiveTab("linode")} className="px-4 py-2 rounded-md text-sm text-gray-300 hover:bg-gray-800">Linode</button>
             <button onClick={() => setActiveTab("aws")} className="px-4 py-2 rounded-md text-sm text-gray-300 hover:bg-gray-800">AWS</button>
           </div>
@@ -66,7 +68,7 @@ export default function ServerPage() {
 
         {/* Content Area */}
         <div className="flex-1 overflow-hidden flex flex-col border border-gray-800 rounded-xl bg-gray-900 shadow-xl">
-          {activeTab === "terminal" ? <ServerTerminal /> : activeTab === "files" ? <FileManager /> : activeTab === "linode" ? <LinodeIntegration /> : <AWSIntegration />}
+          {activeTab === "terminal" ? <ServerTerminal /> : activeTab === "files" ? <FileManager /> : activeTab === "watch" ? <MergedWatchPanel /> : activeTab === "linode" ? <LinodeIntegration /> : <AWSIntegration />}
         </div>
       </div>
     </div>
