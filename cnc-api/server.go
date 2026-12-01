@@ -490,6 +490,14 @@ func (s *Server) broadcast(event SSEEvent) {
 		}
 	}
 
+	if event.Type == SSEEventTask {
+		switch task := event.Payload.(type) {
+		case Task:
+			event.Payload = dashboardTaskSummary(&task)
+		case *Task:
+			event.Payload = dashboardTaskSummary(task)
+		}
+	}
 	s.sseMu.Lock()
 	defer s.sseMu.Unlock()
 	for ch := range s.sseClients {
@@ -506,13 +514,18 @@ func (s *Server) buildSnapshot() SSEEvent {
 	s.mu.RLock()
 	workers := make([]*Worker, 0, len(s.workers))
 	for _, w := range s.workers {
-		workers = append(workers, w)
+		copy := *w
+		workers = append(workers, &copy)
 	}
 	jobs := make([]*Job, 0, len(s.jobs))
 	for _, j := range s.jobs {
-		jobs = append(jobs, j)
+		copy := *j
+		jobs = append(jobs, &copy)
 	}
 	tasks := s.dashboardTasksLocked(dashboardTaskLimit)
+	for i, task := range tasks {
+		tasks[i] = dashboardTaskSummary(task)
+	}
 	stats := s.computeStats()
 	s.mu.RUnlock()
 
@@ -597,8 +610,13 @@ func (s *Server) handleEventsAPI(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		select {
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
 		case event, ok := <-ch:
 			if !ok {
 				return

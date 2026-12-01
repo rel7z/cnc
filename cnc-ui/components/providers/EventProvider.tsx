@@ -119,7 +119,11 @@ export function EventProvider({ children, initialData }: EventProviderProps) {
   const esRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
+    let disposed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     function connect() {
+      if (disposed) return;
+      esRef.current?.close();
       const es = new EventSource("/api/events");
       esRef.current = es;
 
@@ -174,13 +178,15 @@ export function EventProvider({ children, initialData }: EventProviderProps) {
         dispatch({ type: "SET_CONNECTED", payload: false });
         es.close();
         // EventSource doesn't auto-reconnect after close; retry after 3s
-        setTimeout(connect, 3000);
+        if (!disposed) retry = setTimeout(connect, 3000);
       };
     }
 
     connect();
 
     return () => {
+      disposed = true;
+      clearTimeout(retry);
       esRef.current?.close();
     };
   }, []);

@@ -1,5 +1,6 @@
 import { TelegramWebAppInit } from "@/components/providers/TelegramWebAppInit";
-import { fetchJobs, fetchStats, fetchWorkers, fetchTasks, toRecord } from "@/lib/api";
+import { fetchJobs, fetchStats, fetchWorkers, toRecord } from "@/lib/api";
+import { summarizeWorker } from "@/lib/dashboard-stream";
 import { EventProvider } from "@/components/providers/EventProvider";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { ConnectionBanner } from "@/components/ui/ConnectionBanner";
@@ -14,17 +15,16 @@ export default async function DashboardLayout({
   // If the Go server is not running, gracefully fall back to empty state.
   let initialData: Partial<DashboardState> = {};
   try {
-    const [stats, workers, jobs, tasks] = await Promise.all([
+    const [stats, workers, jobs] = await Promise.all([
       fetchStats(),
       fetchWorkers(),
       fetchJobs(),
-      fetchTasks(),
     ]);
     initialData = {
       stats,
-      workers: toRecord(workers),
+      workers: toRecord(workers.map(summarizeWorker)),
       jobs: toRecord(jobs),
-      tasks: toRecord(tasks),
+      tasks: {},
     };
   } catch {
     // Server not reachable — EventProvider will populate via SSE once connected.

@@ -57,3 +57,26 @@ func TestDashboardTaskTieOrderIsStable(t *testing.T) {
 		t.Fatal("unstable tie order")
 	}
 }
+
+func TestRealtimeSnapshotBoundsLargeOutputsAndPreservesDetail(t *testing.T) {
+	s := processorTestServer(t)
+	large := strings.Repeat("log line\n", 750000)
+	task := &Task{ID: "large", Payload: map[string]interface{}{"input": large}, Result: &TaskResult{Stdout: large, Stderr: large, ExitCode: 7}, Error: large}
+	s.tasks[task.ID] = task
+	snapshot := s.buildSnapshot().Payload.(SSESnapshot)
+	data, err := json.Marshal(snapshot)
+	if err != nil || len(data) > 15000 {
+		t.Fatalf("snapshot %d bytes: %v", len(data), err)
+	}
+	if task.Result.Stdout != large || task.Payload["input"] != large || task.Error != large {
+		t.Fatal("stored output was modified")
+	}
+	ch := s.subscribe()
+	defer s.unsubscribe(ch)
+	s.broadcast(SSEEvent{Type: SSEEventTask, Payload: *task})
+	event := <-ch
+	data, err = json.Marshal(event.Payload)
+	if err != nil || len(data) > 15000 {
+		t.Fatalf("task update %d bytes: %v", len(data), err)
+	}
+}

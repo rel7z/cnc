@@ -21,5 +21,34 @@ func (s *Server) dashboardTasksLocked(limit int) []*Task {
 	if limit > 0 && len(tasks) > limit {
 		tasks = tasks[:limit]
 	}
+	for i, task := range tasks {
+		copy := *task
+		tasks[i] = &copy
+	}
 	return tasks
+}
+
+// Realtime events carry bounded previews. Stored tasks and detail APIs retain
+// full output; reconnecting clients must not retransmit megabytes of old logs.
+func dashboardTaskSummary(task *Task) *Task {
+	if task == nil {
+		return nil
+	}
+	summary := *task
+	summary.Payload = nil
+	summary.Error = dashboardPreview(task.Error, 1024)
+	if task.Result != nil {
+		result := *task.Result
+		result.Stdout = dashboardPreview(result.Stdout, 4096)
+		result.Stderr = dashboardPreview(result.Stderr, 4096)
+		summary.Result = &result
+	}
+	return &summary
+}
+
+func dashboardPreview(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	return "[Preview truncated; full output is available in job details]\n" + value[len(value)-limit:]
 }
