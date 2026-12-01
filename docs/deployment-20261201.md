@@ -9,3 +9,11 @@ All nine services and hardware configurations were checked through SSH. Running 
 Processor remains paused. No private processor tools were accessed, copied, or activated. Runtime credentials, provider state, machine-specific Manager configuration, and verification receipts remain in private local storage outside Git.
 
 Repeatable provisioning and installation use `infra/digitalocean/provision.py`, `build-release.py`, `install-controller.py`, and `install-worker.py`. For this deployment the private state directory is `.digitalocean/new-20261201`; the release directory is `.digitalocean/release`. Google session recovery follows `infra/DRIVE_RECOVERY.md`.
+
+## Worker 4 access repair — 2 December 2026
+
+Worker 4 remained online and its SSH listener was healthy. Public port 22 was reachable from the controller but timed out from the owner's Mac; there was no DigitalOcean firewall attached. The exact upstream routing cause was not established.
+
+The Mac SSH alias now uses the controller as a jump host to the worker private address. The existing Termius host uses worker 1 as its Host Chain gateway to `10.104.0.6:22`. Its ECDSA host fingerprint was checked over the previously trusted private SSH route before saving. The Termius terminal connected successfully. No cloud service or worker job was restarted.
+
+Keep these access routes in the owner's private SSH/Termius configuration. They do not require changing the worker's public IP, login credentials, or application configuration.
