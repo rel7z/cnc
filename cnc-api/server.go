@@ -325,6 +325,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/workers/deploy", s.handleDeployWorkerAPI)
 	mux.HandleFunc("/api/workers/login", s.handleWorkerLoginAPI)
 	mux.HandleFunc("/download/cnc-worker-linux", s.handleDownloadWorker)
+	s.registerTargetedRoutes(mux)
 	mux.HandleFunc("/api/jobs", s.handleJobsAPI)
 	mux.HandleFunc("/api/jobs/", s.handleJobsSubAPI)
 	mux.HandleFunc("/api/tasks", s.handleTasksAPI)
