@@ -35,8 +35,11 @@ func TestRESTTargetedWorkerAndWholeBinary(t *testing.T) {
 	mux := http.NewServeMux()
 	s.registerTargetedRoutes(mux)
 	request := httptest.NewRequest("GET", task.Payload["download_url"].(string), nil)
+	request.RemoteAddr = "10.104.0.3:12345"
+	s.config.LocalAdminOnly = true
+	s.config.HTTPAddr = "10.104.0.10:8080"
 	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, request)
+	s.localAdminMiddleware(mux).ServeHTTP(response, request)
 	actual, _ := io.ReadAll(response.Result().Body)
 	if response.Code != 200 || !bytes.Equal(actual, data) {
 		t.Fatalf("input changed, split, or corrupted: status %d", response.Code)

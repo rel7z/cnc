@@ -23,10 +23,10 @@ type targetedJobRequest struct {
 
 func (s *Server) registerTargetedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/jobs/targeted-capabilities", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"version": 1, "worker_ids": true, "whole_inputs": true, "worker_inputs": true, "max_workers": 64})
+		writeJSON(w, 200, map[string]any{"version": 2, "worker_ids": true, "whole_inputs": true, "worker_inputs": true, "max_workers": 64})
 	})
 	mux.HandleFunc("POST /api/jobs/targeted", s.handleTargetedJob)
-	mux.HandleFunc("GET /api/jobs/targeted-input/", s.handleTargetedInput)
+	mux.HandleFunc("GET /api/files/targeted/", s.handleTargetedInput)
 }
 
 func (s *Server) handleTargetedJob(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +152,7 @@ func (s *Server) submitTargetedJob(request targetedJobRequest) (*Job, error) {
 			if err := copyTargetedInput(input, snapshot); err != nil {
 				return nil, fmt.Errorf("snapshot input: %w", err)
 			}
-			payload["download_url"] = fmt.Sprintf("/api/jobs/targeted-input/%s/%d", jobID, i)
+			payload["download_url"] = fmt.Sprintf("/api/files/targeted/%s/%d", jobID, i)
 			payload["dest_name"] = name
 			payload["chunk_path"] = snapshot
 		}
@@ -193,7 +193,7 @@ func (s *Server) submitTargetedJob(request targetedJobRequest) (*Job, error) {
 }
 
 func (s *Server) handleTargetedInput(w http.ResponseWriter, r *http.Request) {
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/jobs/targeted-input/"), "/")
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/files/targeted/"), "/")
 	if len(parts) != 2 {
 		http.NotFound(w, r)
 		return

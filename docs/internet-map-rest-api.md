@@ -1,6 +1,6 @@
 # Targeted REST jobs for Internet Map deployment
 
-`GET /api/jobs/targeted-capabilities` advertises version 1 support.
+`GET /api/jobs/targeted-capabilities` advertises version 2 support.
 
 `POST /api/jobs/targeted` accepts `name`, `command`, a nonempty `worker_ids`
 list, and optional `input_file` or `worker_inputs` mapping each selected worker
@@ -13,7 +13,7 @@ Each file is copied intact to an immutable job snapshot. The task uses existing
 worker download and retained-input handling; no worker binary upgrade or input
 splitting is needed. Worker-specific inputs never cross assignments. Job and
 task state are read through the existing `/api/jobs/ID` and `/api/jobs/ID/tasks`.
-The input download route is scoped to snapshots of targeted tasks.
+The `/api/files/targeted/` download route is scoped to task snapshots and uses the existing worker-download permission boundary. Management routes remain local-only.
 
 The Internet Map manager uses these jobs only for installation and verification.
 The homepage scanner then runs as a permanent GET service. The manager never
