@@ -122,3 +122,6 @@ configuration permissions, stale-child reconnection, and failed-install rollback
 They create no cloud resources and do not inspect private tools. Actual access
 is verified separately against the existing AWS controller. A fresh billed
 deployment has not been performed as part of delivering this launcher.
+
+
+DigitalOcean first-time deployment is now available from menu 3. See [the DigitalOcean deployment flow](digitalocean-first-deploy.md) for API-token setup, eight-worker defaults, resume behavior, SSH export and automatic Drive recovery.

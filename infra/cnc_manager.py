@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CNC dashboard tunnel and interactive first-time AWS/Linode deployment.
+"""CNC dashboard tunnel and interactive DigitalOcean/AWS/Linode deployment.
 
 Python 3.9+, standard library only. Run with no arguments for the menu.
 Deployment uses the CNC repository's source installers. The separate sync
@@ -544,7 +544,14 @@ def install(cfg, path, no_browser=False):
         if old_legacy:
             shutil.copy2(legacy_agent, legacy_backup)
             legacy_agent.unlink()
-        launchctl('bootstrap', f'gui/{os.getuid()}', str(agent), check=True)
+        domain = f'gui/{os.getuid()}'
+        for attempt in range(3):
+            result = launchctl('bootstrap', domain, str(agent))
+            if result.returncode == 0:
+                break
+            if attempt == 2:
+                result.check_returncode()
+            time.sleep(1)
         if not wait_ready(cfg):
             raise ManagerError('New tunnel did not start; previous launcher restored. Run doctor.')
     except Exception:
@@ -816,9 +823,50 @@ def open_dashboard(cfg, path, no_browser=False, once=False, no_sync=False):
     connect(cfg, path, no_browser=no_browser, once=once)
 
 
+def deploy_digitalocean(path, root, no_browser=False):
+    token = os.environ.get('DIGITALOCEAN_TOKEN') or getpass.getpass('DigitalOcean API token: ')
+    if not token.strip(): raise ManagerError('API token is required.')
+    def api(endpoint):
+        request = urllib.request.Request('https://api.digitalocean.com/v2/'+endpoint, headers={'Authorization':'Bearer '+token.strip()})
+        try:
+            with OPENER.open(request,timeout=30) as response: return json.load(response)
+        except urllib.error.HTTPError as error:
+            raise ManagerError('DigitalOcean HTTP '+str(error.code)+'; check account status and token permissions.') from None
+    account = api('account')['account']
+    if account['status'] != 'active': raise ManagerError('DigitalOcean account is '+account['status']+'. Resolve the provider restriction first.')
+    key = account['uuid']
+    index_path = root/'.digitalocean/account-deployments.json'
+    index = read_json(index_path) if index_path.exists() else {}
+    state_dir = Path(index.get(key) or root/'.digitalocean'/('auto-'+hashlib.sha256(key.encode()).hexdigest()[:12]))
+    workers = int(ask('Workers (8 GB / 4 vCPU each)', 8))
+    if not 1 <= workers <= 8: raise ManagerError('Choose 1–8 workers.')
+    region = ask('DigitalOcean region', 'sgp1')
+    size = next((x for x in api('sizes?per_page=200')['sizes'] if x['slug']=='s-4vcpu-8gb'),None)
+    if not size or not size['available'] or region not in size['regions']: raise ManagerError('8 GB plan is unavailable in that region.')
+    print(f"1 controller + {workers} workers, all 8 GB / 4 vCPU in {region}: US${size['price_monthly']*(workers+1):.2f}/month before tax and extra usage.")
+    if ask('Type DEPLOY to create/resume this cluster') != 'DEPLOY':
+        print('Cancelled; cloud resources unchanged.'); return
+    for tool in ('ssh','scp','ssh-keygen','go'): executable(tool)
+    state_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+    secret = state_dir/'token'
+    if secret.is_symlink(): raise ManagerError('Refusing symlink token path.')
+    with secret.open('w') as file:
+        secret.chmod(0o600); file.write(token.strip())
+    index[key] = str(state_dir); private_json(index_path,index)
+    run_setup([sys.executable, root/'infra/digitalocean/setup.py','--state',state_dir,'--workers',str(workers),'--region',region,'--manager-config',Path(path).expanduser().resolve()],root)
+    result = read_json(state_dir/'setup-result.json')
+    print('SSH config:',result['ssh_config'])
+    print('Dashboard:',result['dashboard'])
+    if result['requires_google_consent']:
+        print('Infrastructure verified. Google Drive requires consent; choose Connect Google Drive in CNC Manager.')
+    if not no_browser: webbrowser.open(result['dashboard'])
+
+
 def deploy(path, repo=None, no_browser=False):
     root = repo_path(repo)
-    provider = ask('First-time deploy: aws or linode', 'aws').lower()
+    provider = ask('First-time deploy: digitalocean, aws or linode', 'digitalocean').lower()
+    if provider == 'digitalocean':
+        return deploy_digitalocean(path, root, no_browser)
     if provider not in ('aws', 'linode'):
         raise ManagerError('First-time menu deployment supports aws or linode; DigitalOcean uses infra/digitalocean/provision.py.')
     state_dir = root / ('.aws-cnc' if provider == 'aws' else '.linode')
@@ -907,7 +955,9 @@ def worker_ssh_command(cfg, worker, folder='/root/processor'):
         raise ManagerError('Choose an absolute worker folder.')
     root = Path(cfg['repo']).expanduser()
     state_folder = '.digitalocean' if cfg.get('provider') == 'digitalocean' else '.linode'
-    ssh_config = Path(cfg['ssh_config']).expanduser() if cfg.get('provider') == 'digitalocean' else root / '.linode/cross-cloud-ssh_config'
+    ssh_config = Path(cfg.get('ssh_config') or root / state_folder / 'cross-cloud-ssh_config').expanduser()
+    if not (ssh_config.is_file() and any(line.split()[1:] == [worker_id] for line in ssh_config.read_text().splitlines() if line.strip().startswith('Host '))):
+        ssh_config = root / state_folder / 'cross-cloud-ssh_config'
     remote = 'cd ' + shlex.quote(folder) + ' && exec bash -l'
     if ssh_config.is_file() and any(line.split()[1:] == [worker_id] for line in ssh_config.read_text().splitlines() if line.strip().startswith('Host ')):
         return [executable('ssh'), '-F', str(ssh_config), '-o', 'StrictHostKeyChecking=yes', '-t', worker_id, remote]
@@ -923,8 +973,8 @@ def worker_ssh_command(cfg, worker, folder='/root/processor'):
     if not re.fullmatch(r'[A-Za-z0-9_-]+', user) or not 1 <= port <= 65535:
         raise ManagerError('Invalid worker SSH settings.')
     command = [executable('ssh'), '-o', 'StrictHostKeyChecking=yes', '-t', '-p', str(port)]
-    from ssh_identity import identity_directory
-    keys = [identity_directory() / 'id_ed25519', root / state_folder / 'id_ed25519']
+    identity = Path(os.environ.get('CNC_SSH_IDENTITY_DIR') or SUPPORT / 'ssh').expanduser()
+    keys = [identity / 'id_ed25519', root / state_folder / 'id_ed25519']
     for key in keys:
         if key.is_file():
             command += ['-i', str(key)]
@@ -951,7 +1001,7 @@ def main():
     if action is None:
         if not sys.stdin.isatty():
             parser.print_help();return
-        print('CNC Manager\n1. Open dashboard\n2. Configure an existing server\n3. First-time AWS/Linode deployment\n4. Diagnose connection\n5. Install macOS auto-reconnect\n6. Stop managed tunnel\n7. Sync all tools (files only)\n8. Connect Google Drive\nq. Quit')
+        print('CNC Manager\n1. Open dashboard\n2. Configure an existing server\n3. First-time deployment (DigitalOcean / AWS / Linode)\n4. Diagnose connection\n5. Install macOS auto-reconnect\n6. Stop managed tunnel\n7. Sync all tools (files only)\n8. Connect Google Drive\nq. Quit')
         choice = ask('Choice', '1')
         action = {'1':'connect','2':'setup','3':'deploy','4':'doctor','5':'install','6':'stop','7':'sync','8':'drive','q':None}.get(choice)
         if action is None:

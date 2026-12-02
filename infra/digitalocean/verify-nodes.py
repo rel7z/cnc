@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Read actual hardware/service/binary metadata for exactly the created nodes."""
-import concurrent.futures,json,subprocess
+import concurrent.futures,json,os,subprocess
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[2];STATE=ROOT/'.digitalocean'
-state=json.loads((STATE/'state.json').read_text());manifest=json.loads((STATE/'release/manifest.json').read_text())
+ROOT=Path(__file__).resolve().parents[2]
+STATE=Path(os.environ.get('CNC_DO_STATE_DIR', ROOT/'.digitalocean')).resolve()
+RELEASE=Path(os.environ.get('CNC_DO_RELEASE_DIR', STATE/'release')).resolve()
+state=json.loads((STATE/'state.json').read_text());manifest=json.loads((RELEASE/'manifest.json').read_text())
 script=r'''
 import hashlib,json,os,subprocess
 from pathlib import Path
