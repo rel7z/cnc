@@ -16,13 +16,13 @@ class BundleTests(unittest.TestCase):
         (repo/'infra/internet_map_manager.py').write_text('import json\nfrom pathlib import Path\ndef save(path,value):\n path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(value));path.chmod(0o600)\ndef tunnel(cfg,stop=False): pass\n')
         state=root/'deployment';state.mkdir();(state/'ssh_config').write_text('Host controller\n HostName 203.0.113.1\n')
         (state/'state.json').write_text(json.dumps({'nodes':{'worker-'+str(n):{'name':'cnc-do-worker-'+str(n)} for n in range(1,8)}}))
-        cnc=root/'cnc.json';cnc.write_text(json.dumps({'repo':str(root/'cnc'),'ssh_config':str(state/'ssh_config'),'ssh_alias':'controller'}))
+        cnc=root/'cnc.json';cnc.write_text(json.dumps({'repo':str(root/'cnc'),'ssh_config':str(state/'ssh_config'),'ssh_alias':'controller','local_port':8120}))
         return root,repo,cnc
 
     def test_profile_uses_same_controller_and_seven_workers(self):
         with tempfile.TemporaryDirectory() as folder:
             root,repo,cnc=self.fixture(folder)
-            with patch.object(bundle,'SUPPORT',root/'support'):
+            with patch.object(bundle,'SUPPORT',root/'support'),patch.object(bundle,'sync_links'):
                 _,profile=bundle.wire(cnc,repo)
                 data=json.loads(profile.read_text())
                 self.assertEqual(data['controller'],'controller');self.assertEqual(len(data['workers']),7)
@@ -31,11 +31,25 @@ class BundleTests(unittest.TestCase):
     def test_shortcut_calls_existing_manager_with_pinned_profile(self):
         with tempfile.TemporaryDirectory() as folder:
             root,repo,cnc=self.fixture(folder)
-            with patch.object(bundle,'SUPPORT',root/'support'),patch.object(bundle.subprocess,'run') as run:
+            with patch.object(bundle,'SUPPORT',root/'support'),patch.object(bundle,'sync_links'),patch.object(bundle.subprocess,'run') as run:
                 bundle.run(cnc,'menu',True,repo)
                 command=run.call_args.args[0]
                 self.assertEqual(command[-1],'menu');self.assertIn('--no-browser',command)
                 self.assertIn(str((repo/'infra/internet_map_manager.py').resolve()),command)
+
+    def test_server_links_follow_profile_ports(self):
+        from types import SimpleNamespace
+        cnc={'ssh_alias':'controller','ssh_config':'/private/ssh_config','local_port':8127}
+        with patch.object(bundle.subprocess,'run',return_value=SimpleNamespace(returncode=0)) as run:
+            bundle.sync_links(cnc,{'local_port':13509})
+            links=json.loads(run.call_args.kwargs['input'])
+            self.assertEqual(links['CNC_DASHBOARD_URL'],'http://localhost:8127/dashboard')
+            self.assertEqual(links['CNC_INTERNET_MAP_URL'],'http://127.0.0.1:13509/')
+
+    def test_invalid_controller_is_rejected_before_ssh(self):
+        with patch.object(bundle.subprocess,'run') as run,self.assertRaises(ValueError):
+            bundle.sync_links({'ssh_alias':'-oBad','local_port':8120},{'local_port':13501})
+        run.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

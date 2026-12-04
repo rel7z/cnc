@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import re
+import shlex
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -15,6 +17,31 @@ def module(repo):
     spec=importlib.util.spec_from_file_location('cnc_bundled_internet_map',repo/'infra/internet_map_manager.py')
     loaded=importlib.util.module_from_spec(spec);spec.loader.exec_module(loaded)
     return loaded
+
+
+def sync_links(cnc, internet_map):
+    alias=cnc['ssh_alias']
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}',alias):raise ValueError('Invalid controller alias')
+    ports=[int(cnc['local_port']),int(internet_map['local_port'])]
+    if any(not 1024<=port<=65535 for port in ports):raise ValueError('Invalid dashboard port')
+    links={'CNC_DASHBOARD_URL':'http://localhost:'+str(ports[0])+'/dashboard','CNC_INTERNET_MAP_URL':'http://127.0.0.1:'+str(ports[1])+'/'}
+    source=r"""
+import json,sys,subprocess
+from pathlib import Path
+links=json.load(sys.stdin);text=''.join(k+'='+v+'\n' for k,v in sorted(links.items()))
+path=Path('/etc/cnc-app-links.env');changed=not path.exists() or path.read_text()!=text
+path.write_text(text);path.chmod(0o600)
+for unit in ['cnc-ui','internet-map-get-ui']:
+ directory=Path('/etc/systemd/system')/(unit+'.service.d');directory.mkdir(exist_ok=True)
+ override=directory/'20-app-links.conf';body='[Service]\nEnvironmentFile=/etc/cnc-app-links.env\nTimeoutStopSec=10s\n'
+ if not override.exists() or override.read_text()!=body:override.write_text(body);changed=True
+subprocess.run(['systemctl','daemon-reload'],check=True)
+if changed:
+ for unit in ['cnc-ui','internet-map-get-ui']:
+  if subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0:subprocess.run(['systemctl','restart',unit],check=True)
+"""
+    result=subprocess.run(['ssh','-F',str(Path(cnc['ssh_config']).expanduser()),'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8',alias,'python3 -c '+shlex.quote(source)],input=json.dumps(links),text=True,capture_output=True,timeout=45)
+    if result.returncode:raise RuntimeError('Could not update server dashboard links over SSH')
 
 
 def wire(cnc_config, repo=None):
@@ -38,6 +65,7 @@ def wire(cnc_config, repo=None):
     if profile.exists() and not profile.with_suffix('.before-cnc.json').exists():
         entry.save(profile.with_suffix('.before-cnc.json'),old)
     entry.save(profile,selected)
+    sync_links(cnc,selected)
     return repo,profile
 
 

@@ -7,6 +7,7 @@ interface NavItem {
   label: string;
   href: string;
   icon: React.ReactNode;
+  external?: boolean;
 }
 
 function GridIcon() {
@@ -64,6 +65,7 @@ const navItems: NavItem[] = [
   { label: "Jobs", href: "/dashboard/jobs", icon: <BriefcaseIcon /> },
   { label: "Tools", href: "/dashboard/tools", icon: <ToolIcon /> },
   { label: "Processor", href: "/dashboard/processor", icon: <ServerIcon /> },
+  { label: "Internet Map ↗", href: "/api/apps/internet-map", icon: <GridIcon />, external: true },
 ];
 
 export function Sidebar() {
@@ -86,15 +88,16 @@ export function Sidebar() {
       </div>
 
       {/* Nav links */}
-      <ul className="grid grid-cols-6 md:flex md:flex-col gap-1 p-1.5 md:p-3 flex-1 md:justify-start w-full" role="list">
+      <ul style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }} className="grid md:flex md:flex-col gap-1 p-1.5 md:p-3 flex-1 md:justify-start w-full" role="list">
         {navItems.map((item) => {
           const isActive =
             item.href === "/dashboard"
               ? pathname === "/dashboard"
               : pathname.startsWith(item.href);
+          const NavLink = item.external ? "a" : Link;
           return (
             <li key={item.href} className="min-w-0 md:flex-none">
-              <Link
+              <NavLink
                 href={item.href}
                 className={`flex min-w-0 flex-col md:flex-row items-center justify-center md:justify-start gap-1 md:gap-2.5 px-1 md:px-3 py-2 md:py-2 rounded-lg text-[9px] sm:text-[10px] md:text-sm transition-colors ${
                   isActive
@@ -107,7 +110,7 @@ export function Sidebar() {
                   {item.icon}
                 </div>
                 <span className="max-w-full truncate">{item.label}</span>
-              </Link>
+              </NavLink>
             </li>
           );
         })}

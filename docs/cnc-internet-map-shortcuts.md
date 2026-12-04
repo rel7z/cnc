@@ -1,5 +1,7 @@
 # CNC ↔ Internet Map
 
+The CNC dashboard sidebar includes **Internet Map ↗**. Internet Map has a top navigation link **← CNC Dashboard**. Both are regular browser links, using the separate ports already selected by the managers. The bridge writes these URLs into `/etc/cnc-app-links.env` on the controller; the UI route handlers read them at runtime. Current URLs are CNC `http://localhost:8120/dashboard` and Internet Map `http://127.0.0.1:13501/`. UI builds and services run on the VPS.
+
 The existing Desktop Python launchers share the currently selected CNC deployment:
 
 - `~/Desktop/CNC_Manager.py`: choose **10. Internet Map ↔ CNC**.
