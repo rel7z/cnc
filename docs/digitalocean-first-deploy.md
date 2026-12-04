@@ -19,3 +19,5 @@ python3 infra/digitalocean/setup.py --state .digitalocean/YOUR_DEPLOYMENT --work
 Keep the deployment's `release/`, `state.json`, `token`, and saved login together. `--skip-build` selects a verified local release only for initial installation; resumed deployments use their pinned release cache.
 
 Checks: `python3 -m unittest discover -s infra/digitalocean -p test_setup.py -v` and `python3 -m unittest infra/test_cnc_manager.py -q`.
+
+When resuming a recorded account, the worker-count default is read from its saved inventory (for example, seven workers stays seven). Initial setup rejects a changed count before provisioning; use a deliberate scale/update workflow instead. The local SSH handoff archives stale exact CNC worker aliases, including worker 8 when the new deployment uses only seven.

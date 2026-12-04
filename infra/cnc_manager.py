@@ -838,7 +838,10 @@ def deploy_digitalocean(path, root, no_browser=False):
     index_path = root/'.digitalocean/account-deployments.json'
     index = read_json(index_path) if index_path.exists() else {}
     state_dir = Path(index.get(key) or root/'.digitalocean'/('auto-'+hashlib.sha256(key.encode()).hexdigest()[:12]))
-    workers = int(ask('Workers (8 GB / 4 vCPU each)', 8))
+    recorded_state = state_dir/'state.json'
+    recorded_nodes = read_json(recorded_state).get('nodes', {}) if recorded_state.exists() else {}
+    previous_count = sum(role.startswith('worker-') for role in recorded_nodes)
+    workers = int(ask('Workers (8 GB / 4 vCPU each)', previous_count or 8))
     if not 1 <= workers <= 8: raise ManagerError('Choose 1–8 workers.')
     region = ask('DigitalOcean region', 'sgp1')
     size = next((x for x in api('sizes?per_page=200')['sizes'] if x['slug']=='s-4vcpu-8gb'),None)

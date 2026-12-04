@@ -172,7 +172,7 @@ print(json.dumps(out))
                 blocks.append(current);current=[]
             current.append(line)
         if current: blocks.append(current)
-        names={n['name'] for n in self.nodes.values()}
+        names={'cnc-do-controller', *('cnc-do-worker-'+str(i) for i in range(1,9))}
         kept=[];old_addresses=set()
         for block in blocks:
             hosts=next((line.strip().split()[1:] for line in block if line.strip().lower().startswith('host ')),[])
@@ -189,8 +189,10 @@ print(json.dumps(out))
         if not (self.state/'known-hosts-before').exists():
             (self.state/'known-hosts-before').write_text('\n'.join(existing)+'\n');(self.state/'known-hosts-before').chmod(0o600)
         obsolete=old_addresses-{n['public_ip'] for n in self.nodes.values()}
-        lines=[line for line in existing if not line.split() or line.split()[0] not in obsolete]
-        for line in (self.state/'known_hosts').read_text().splitlines():
+        current_pins=(self.state/'known_hosts').read_text().splitlines()
+        replaced_hosts={line.split()[0] for line in current_pins if line.split()}
+        lines=[line for line in existing if not line.split() or line.split()[0] not in obsolete | replaced_hosts]
+        for line in current_pins:
             if line not in lines:lines.append(line)
         known.write_text('\n'.join(lines)+'\n');known.chmod(0o600)
         destination=Path.home()/'Downloads/cnc-workers-auto.conf'
@@ -217,6 +219,11 @@ print(json.dumps(out))
         index=json.loads(index_path.read_text()) if index_path.exists() else {}
         index[account['uuid']]=str(self.state); write_private(index_path,index)
         roles = ['controller'] + ['worker-'+str(i) for i in range(1, self.workers+1)]
+        saved = self.state/'state.json'
+        if saved.exists():
+            recorded = set(json.loads(saved.read_text())['nodes'])
+            if recorded-set(roles) or ((self.state/'release-manifest.json').exists() and recorded != set(roles)):
+                raise RuntimeError('Saved deployment worker count differs; no resources changed. Use explicit scale/update instead of initial setup.')
         self.run([sys.executable, ROOT/'infra/digitalocean/provision.py', '--roles', *roles, '--region', self.region, '--apply'])
         self.nodes = json.loads((self.state/'state.json').read_text())['nodes']
         if set(self.nodes) != set(roles):
