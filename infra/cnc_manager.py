@@ -947,6 +947,13 @@ def deploy(path, repo=None, no_browser=False):
     connect(cfg, path, no_browser=no_browser)
 
 
+def internet_map_shortcut(path, repo=None, no_browser=False):
+    root=repo_path(repo)
+    command=[sys.executable,str(root/'infra/internet_map_bundle.py'),'--cnc-config',str(Path(path).expanduser().resolve())]
+    if no_browser:command.append('--no-browser')
+    subprocess.run([*command,'menu'],check=True)
+
+
 def worker_ssh_command(cfg, worker, folder='/root/processor'):
     import ipaddress
     import re
@@ -998,17 +1005,19 @@ def main():
     parser.add_argument('--no-sync', action='store_true', help='Compatibility flag: connect now always starts only the dashboard tunnel')
     parser.add_argument('--worker', help='Worker ID for worker-ssh')
     parser.add_argument('--folder', default='/root/processor', help='Initial folder for worker-ssh')
-    parser.add_argument('action', nargs='?', choices=('connect', 'setup', 'deploy', 'doctor', 'install', 'stop', 'sync', 'drive', 'worker-ssh', '_supervise'))
+    parser.add_argument('action', nargs='?', choices=('connect', 'setup', 'deploy', 'doctor', 'install', 'stop', 'sync', 'drive', 'worker-ssh', 'imap', '_supervise'))
     args = parser.parse_args()
     action = args.action
     if action is None:
         if not sys.stdin.isatty():
             parser.print_help();return
-        print('CNC Manager\n1. Open dashboard\n2. Configure an existing server\n3. First-time deployment (DigitalOcean / AWS / Linode)\n4. Diagnose connection\n5. Install macOS auto-reconnect\n6. Stop managed tunnel\n7. Sync all tools (files only)\n8. Connect Google Drive\nq. Quit')
+        print('CNC Manager\n1. Open dashboard\n2. Configure an existing server\n3. First-time deployment (DigitalOcean / AWS / Linode)\n4. Diagnose connection\n5. Install macOS auto-reconnect\n6. Stop managed tunnel\n7. Sync all tools (files only)\n8. Connect Google Drive\n10. Internet Map ↔ CNC\nq. Quit')
         choice = ask('Choice', '1')
-        action = {'1':'connect','2':'setup','3':'deploy','4':'doctor','5':'install','6':'stop','7':'sync','8':'drive','q':None}.get(choice)
+        action = {'1':'connect','2':'setup','3':'deploy','4':'doctor','5':'install','6':'stop','7':'sync','8':'drive','10':'imap','q':None}.get(choice)
         if action is None:
             return
+    if action == 'imap':
+        internet_map_shortcut(args.config,args.repo,args.no_browser);return
     if action == 'deploy':
         deploy(args.config, args.repo, args.no_browser);return
     if action == 'setup':
