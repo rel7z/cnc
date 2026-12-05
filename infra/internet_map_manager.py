@@ -230,6 +230,7 @@ def tunnel(cfg,stop=False):
     if check.returncode==0:return
     for port in [cfg['local_port'],cfg['api_port']]:
         with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:sock.bind(('127.0.0.1',port))
             except OSError:raise ManagerError('Local port '+str(port)+' is occupied; choose another port in setup')
     subprocess.run([*ssh_args(cfg),'-M','-S',control,'-o','ControlPersist=yes','-o','ExitOnForwardFailure=yes','-fNT','-L',f"127.0.0.1:{cfg['local_port']}:127.0.0.1:3501",'-L',f"127.0.0.1:{cfg['api_port']}:127.0.0.1:3510",cfg['controller']],check=True)
