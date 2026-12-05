@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "prebuild": "node --experimental-strip-types --test lib/dashboard-stream.test.mjs lib/dashboard-stream-wiring.test.mjs",
+    "prebuild": "node --experimental-strip-types --test lib/dashboard-stream.test.mjs lib/dashboard-stream-wiring.test.mjs lib/app-switch-login.test.mjs",
     "dev": "next dev",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p 3000"

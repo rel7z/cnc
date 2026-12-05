@@ -8,7 +8,7 @@ export function proxy(request: NextRequest) {
   // requires a short-lived state cookie and consumes each state only once.
   if (path === "/api/config/gdrive/callback") return NextResponse.next();
   if (validSession(request.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
-  if (path.startsWith("/api/")) return NextResponse.json({error:"Please sign in to continue."},{status:401,headers:{"Cache-Control":"no-store"}});
+  if (path.startsWith("/api/") && !(path === "/api/apps/internet-map" && request.method === "GET")) return NextResponse.json({error:"Please sign in to continue."},{status:401,headers:{"Cache-Control":"no-store"}});
   const url=request.nextUrl.clone(); url.pathname="/login";
   url.search="";url.searchParams.set("next",path+request.nextUrl.search);
   return NextResponse.redirect(url);

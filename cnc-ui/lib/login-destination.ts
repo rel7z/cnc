@@ -4,7 +4,7 @@ export function loginDestination(value: string | null): string {
   try {
     const url = new URL(value, "http://localhost");
     const path = url.pathname;
-    if (path === "/dashboard" || path.startsWith("/dashboard/") || path === "/drive-recover" || path === "/drive-local-start") {
+    if (path === "/api/apps/internet-map" || path === "/dashboard" || path.startsWith("/dashboard/") || path === "/drive-recover" || path === "/drive-local-start") {
       return path + url.search + url.hash;
     }
   } catch { /* use the dashboard */ }

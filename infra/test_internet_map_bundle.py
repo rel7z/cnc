@@ -11,6 +11,31 @@ bundle=importlib.util.module_from_spec(spec);spec.loader.exec_module(bundle)
 
 
 class BundleTests(unittest.TestCase):
+    def setUp(self):
+        patcher=patch.object(bundle,'install_watchdog');patcher.start();self.addCleanup(patcher.stop)
+
+    def test_repair_skips_different_controller(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root,repo,cnc=self.fixture(folder)
+            support=root/'support';support.mkdir();(support/'config.json').write_text(json.dumps({'controller':'other','ssh_config':'other'}))
+            with patch.object(bundle,'SUPPORT',support),patch.object(bundle,'module') as load:
+                self.assertEqual(bundle.repair_once(cnc),'controller-mismatch')
+                load.assert_not_called()
+
+    def test_repair_reconnects_owned_tunnel_and_checks_response(self):
+        import io
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as folder:
+            root,repo,cnc=self.fixture(folder)
+            support=root/'support';support.mkdir()
+            cfg=json.loads(cnc.read_text());cfg.update(controller=cfg['ssh_alias'],local_port=13501,repo=str(repo))
+            (support/'config.json').write_text(json.dumps(cfg))
+            opener=MagicMock();opener.open.side_effect=[OSError('disconnected'),io.BytesIO(b'{"items":[]}')]
+            with patch.object(bundle,'SUPPORT',support),patch.object(bundle.urllib.request,'build_opener',return_value=opener),patch.object(bundle,'module') as load:
+                self.assertEqual(bundle.repair_once(cnc),'recovered')
+                self.assertEqual(load.return_value.tunnel.call_count,2)
+                self.assertEqual(load.return_value.tunnel.call_args_list[0].kwargs,{'stop':True})
+
     def fixture(self,folder):
         root=Path(folder);repo=root/'Internet Map';(repo/'infra').mkdir(parents=True)
         (repo/'infra/internet_map_manager.py').write_text('import json\nfrom pathlib import Path\ndef save(path,value):\n path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(value));path.chmod(0o600)\ndef tunnel(cfg,stop=False): pass\n')

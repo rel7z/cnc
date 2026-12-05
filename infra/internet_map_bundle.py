@@ -8,6 +8,11 @@ import subprocess
 import re
 import shlex
 import sys
+import time
+import plistlib
+import fcntl
+import urllib.request
+import urllib.error
 
 ROOT=Path(__file__).resolve().parents[1]
 SUPPORT=Path.home()/'Library/Application Support/Internet Map Manager'
@@ -44,6 +49,69 @@ if changed:
     if result.returncode:raise RuntimeError('Could not update server dashboard links over SSH')
 
 
+
+def repair_once(cnc_config):
+    SUPPORT.mkdir(parents=True,exist_ok=True)
+    with (SUPPORT/'tunnel-repair.lock').open('a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return 'repair-in-progress'
+        return _repair_once(cnc_config)
+
+
+def _repair_once(cnc_config):
+    """Repair only the owned local tunnel, never cloud services or authentication."""
+    cnc=json.loads(Path(cnc_config).read_text())
+    profile=SUPPORT/'config.json'
+    if not profile.is_file():return 'not-configured'
+    cfg=json.loads(profile.read_text())
+    if any(cfg.get(a)!=cnc.get(b) for a,b in [('controller','ssh_alias'),('ssh_config','ssh_config')]):
+        return 'controller-mismatch'
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url='http://127.0.0.1:'+str(int(cfg['local_port']))+'/api/v2/datasets'
+    try:
+        with opener.open(url,timeout=3) as response:
+            data=json.load(response)
+            if isinstance(data.get('items'),list):return 'healthy'
+        return 'unexpected-response'
+    except urllib.error.HTTPError:
+        # A responding server may need sign-in; reconnecting cannot repair auth.
+        return 'server-responding'
+    except (OSError,ValueError):pass
+    entry=module(Path(cfg['repo']))
+    entry.tunnel(cfg,stop=True)
+    entry.tunnel(cfg)
+    with opener.open(url,timeout=5) as response:
+        if not isinstance(json.load(response).get('items'),list):raise RuntimeError('Unexpected Internet Map response')
+    return 'recovered'
+
+
+def watch(cnc_config):
+    previous=None
+    while True:
+        try:status=repair_once(cnc_config)
+        except Exception as error:status='unavailable: '+type(error).__name__
+        if status!=previous and status!='healthy':print('Internet Map '+status,flush=True)
+        previous=status
+        time.sleep(30)
+
+
+def install_watchdog(cnc_config):
+    """Keep the separate app tunnel available across disconnects and Mac login."""
+    if sys.platform!='darwin':return
+    agent=Path.home()/'Library/LaunchAgents/com.cnc.internet-map-tunnel.plist'
+    agent.parent.mkdir(parents=True,exist_ok=True)
+    value={'Label':'com.cnc.internet-map-tunnel','ProgramArguments':[sys.executable,str(Path(__file__).resolve()),'watch','--cnc-config',str(Path(cnc_config).resolve())],
+        'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':10,
+        'StandardOutPath':str(SUPPORT/'tunnel-watchdog.log'),'StandardErrorPath':str(SUPPORT/'tunnel-watchdog.log')}
+    body=plistlib.dumps(value)
+    changed=not agent.exists() or agent.read_bytes()!=body
+    agent.write_bytes(body);agent.chmod(0o600)
+    domain='gui/'+str(os.getuid());label=domain+'/com.cnc.internet-map-tunnel'
+    if changed:subprocess.run(['launchctl','bootout',domain,str(agent)],capture_output=True)
+    if subprocess.run(['launchctl','print',label],capture_output=True).returncode:
+        subprocess.run(['launchctl','bootstrap',domain,str(agent)],check=True,capture_output=True)
+
+
 def wire(cnc_config, repo=None):
     cnc_config=Path(cnc_config).expanduser().resolve()
     cnc=json.loads(cnc_config.read_text())
@@ -66,6 +134,7 @@ def wire(cnc_config, repo=None):
         entry.save(profile.with_suffix('.before-cnc.json'),old)
     entry.save(profile,selected)
     sync_links(cnc,selected)
+    install_watchdog(cnc_config)
     return repo,profile
 
 
@@ -78,10 +147,12 @@ def run(cnc_config, action='menu', no_browser=False, repo=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['wire','menu','deploy','connect','doctor','status'],default='menu',nargs='?')
+    parser.add_argument('action',choices=['wire','menu','deploy','connect','doctor','status','watch','repair'],default='menu',nargs='?')
     parser.add_argument('--cnc-config',type=Path,default=Path.home()/'Library/Application Support/CNC Manager/config.json')
     parser.add_argument('--repo',type=Path);parser.add_argument('--no-browser',action='store_true')
     args=parser.parse_args()
+    if args.action=='watch':watch(args.cnc_config);return
+    if args.action=='repair':print(repair_once(args.cnc_config));return
     if args.action=='wire':print('Internet Map profile:',wire(args.cnc_config,args.repo)[1])
     else:run(args.cnc_config,args.action,args.no_browser,args.repo)
 
