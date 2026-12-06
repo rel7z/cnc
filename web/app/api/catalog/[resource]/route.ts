@@ -44,6 +44,14 @@ const ALLOWED = [
   "cluster-stop",
   "cluster-lease",
   "cluster-submit",
+  "storage-drive-status",
+  "storage-drive-config",
+  "storage-drive-offload",
+  "storage-drive-sync-index",
+  "storage-drive-restore-index",
+  "cnc-overview",
+  "cnc-config",
+  "cnc-action",
   "export",
   "download",
   "export.txt",
@@ -92,6 +100,10 @@ function getBackendUrl(resource: string): URL {
     path = "/api/v1/scanner/" + resource.slice(8);
   } else if (resource.startsWith("cluster-")) {
     path = "/api/v1/cluster/" + resource.slice(8);
+  } else if (resource.startsWith("storage-drive-")) {
+    path = "/api/v1/storage/drive/" + resource.slice(14);
+  } else if (resource.startsWith("cnc-")) {
+    path = "/api/v1/cnc/" + resource.slice(4);
   } else if (resource === "scanner") {
     path = "/api/v1/scanner/status";
   } else if (resource === "cluster") {
@@ -134,6 +146,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ res
       "extended",
       "scanner",
       "format",
+      "remote",
+      "live",
     ]) {
       const val = request.nextUrl.searchParams.get(name);
       if (val !== null) url.searchParams.set(name, val);
@@ -163,6 +177,9 @@ export async function GET(request: NextRequest, context: { params: Promise<{ res
 }
 
 export async function POST(request: NextRequest, context: { params: Promise<{ resource: string }> }) {
+  if (process.env.INTERNET_MAP_LEGACY_READ_ONLY !== "0") {
+    return Response.json({ error: "Legacy archive is read-only. Use the GET v2 workspace." }, { status: 410 });
+  }
   const { resource } = await context.params;
   if (!ALLOWED.includes(resource)) {
     return Response.json({ error: "Unknown resource" }, { status: 404 });
@@ -184,6 +201,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ re
     if (contentType.includes("application/json")) {
       bodyData = await request.text();
     }
+    const postTimeoutMs = resource.startsWith("storage-") || resource.startsWith("cnc-") ? 180000 : 20000;
     const response = await fetch(url, {
       method: "POST",
       headers: {
@@ -193,7 +211,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ re
       body: bodyData,
       redirect: "error",
       cache: "no-store",
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)]),
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(postTimeoutMs)]),
     });
     return new Response(response.body, {
       status: response.status,

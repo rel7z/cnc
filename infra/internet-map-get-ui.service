@@ -1,0 +1,19 @@
+[Unit]
+Description=Internet Map GET dashboard
+After=network-online.target internet-map-get-control.service
+[Service]
+User=internet-map
+WorkingDirectory=/opt/internet-map/web
+EnvironmentFile=/etc/internet-map/ui.env
+ExecStart=/opt/internet-map/runtime/bin/node /opt/internet-map/web/node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3501
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+UMask=0077
+Nice=5
+MemoryMax=768M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+[Install]
+WantedBy=multi-user.target

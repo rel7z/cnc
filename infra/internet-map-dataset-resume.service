@@ -1,0 +1,18 @@
+[Unit]
+Description=Resumable registered-domain catalog import
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/internet-map
+ExecStart=/usr/bin/python3 /opt/internet-map/dataset_job.py /opt/internet-map/datasets/registered-domains.txt --database /opt/internet-map/data/catalog.db --progress /opt/internet-map/data/dataset-ingest-status.json
+Restart=on-failure
+RestartSec=15
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

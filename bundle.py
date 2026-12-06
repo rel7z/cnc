@@ -18,7 +18,7 @@ from backup import snapshot
 
 DATABASES = ('data/catalog.db', 'data/discovery/generator-state.db', 'data/discovery/candidates.db')
 SETTINGS = ('sources.json', 'commoncrawl-mode.json', 'output-session.json')
-CODE = ('api.py', 'main.py', 'intel.py', 'scanner.py', 'worker.py', 'cluster_worker.py',
+CODE = ('api.py', 'main.py', 'intel.py', 'worker.py',
         'org_zone.py', 'run.py', 'coordination.py', 'backup.py', 'bundle.py',
         'catalog_sync.py', 'maintenance.py', 'infra/install-services.py', 'infra/install-discovery.py')
 

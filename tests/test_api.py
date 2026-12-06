@@ -126,9 +126,8 @@ class APITests(unittest.TestCase):
         self.assertIn('config', res)
 
         status, updated = self.request('/api/v1/scanner/resources', method='POST', body={'profile': 'eco', 'concurrency': 150})
-        self.assertEqual(status, 200)
-        self.assertTrue(updated.get('success'))
-        self.assertEqual(updated['config']['concurrency'], 150)
+        self.assertEqual(status, 410)
+        self.assertIn('Go WordPress',updated['error'])
 
     def test_download_txt_endpoints(self):
         # 1. Download verified WordPress as .txt
@@ -224,6 +223,12 @@ class APITests(unittest.TestCase):
         self.assertTrue(del_res['success'])
         self.assertEqual(del_res['deleted_imports'], 1)
 
+    def test_removed_python_scanners_cannot_start(self):
+        for path in ['/api/v1/scanner/start','/api/v1/cluster/start']:
+            status, body = self.request(path, method='POST', body={})
+            self.assertEqual(status,410)
+            self.assertIn('Go WordPress',body['error'])
+
     def test_database_bundle_and_sync(self):
         # 1. Status without key or previous backup
         status, res = self.request('/api/v1/database/bundle/status')
@@ -314,52 +319,33 @@ class APITests(unittest.TestCase):
         self.assertFalse(err_res['success'])
         self.assertIn('Dataset file not found', err_res['message'])
 
-    def test_cluster_swarm_api(self):
-        # 1. Test lease endpoint with active worker
-        status, lease_res = self.request('/api/v1/cluster/lease', method='POST', body={
-            'worker_id': 'test-node-1',
-            'capacity': 10
+    def test_legacy_cluster_retired_even_after_cutover(self):
+        disc_dir=self.database.parent/'discovery'
+        disc_dir.mkdir(parents=True,exist_ok=True)
+        (disc_dir/'cutover.json').write_text('{}')
+        for path in ['/api/v1/cluster/lease','/api/v1/cluster/submit','/api/v1/cluster/stop','/api/v1/scanner/start']:
+            status,body=self.request(path,method='POST',body={'worker_id':'old-worker'})
+            self.assertEqual(status,410)
+            self.assertIn('Go WordPress',body['error'])
+
+    def test_cloud_drive_lake_and_cnc_endpoints(self):
+        status, dl_res = self.request('/api/v1/storage/drive/status?remote=0')
+        self.assertEqual(status, 200)
+        self.assertIn('policy', dl_res)
+        self.assertIn('lake', dl_res)
+
+        status, cfg_res = self.request('/api/v1/storage/drive/config', method='POST', body={
+            'storage_mode': 'drive_lake',
+            'local_spill_cap_mb': 64,
+            'shard_target_mb': 16,
+            'auto_offload': True,
         })
         self.assertEqual(status, 200)
-        self.assertIn('lease_id', lease_res)
-        self.assertIn('urls', lease_res)
-        self.assertGreater(len(lease_res['urls']), 0)
-        lease_id = lease_res['lease_id']
-        leased_url = lease_res['urls'][0]
+        self.assertEqual(cfg_res['policy']['local_spill_cap_mb'], 64)
 
-        # 2. Test submit endpoint
-        status, submit_res = self.request('/api/v1/cluster/submit', method='POST', body={
-            'lease_id': lease_id,
-            'worker_id': 'test-node-1',
-            'speed': 450.5,
-            'results': [
-                {'url': leased_url, 'status_code': 200, 'has_wp': 1, 'evidence': ['wp-content/themes/twentytwenty']}
-            ]
-        })
+        status, cnc_res = self.request('/api/v1/cnc/overview?live=0')
         self.assertEqual(status, 200)
-        self.assertTrue(submit_res['success'])
-        self.assertEqual(submit_res['committed'], 1)
-        self.assertEqual(submit_res['wp_found'], 1)
-
-        # 3. Test cluster nodes telemetry
-        status, nodes_res = self.request('/api/v1/cluster/nodes')
-        self.assertEqual(status, 200)
-        self.assertGreaterEqual(nodes_res['active_nodes'], 1)
-        self.assertGreater(nodes_res['cluster_speed'], 0)
-        self.assertGreaterEqual(nodes_res['cluster_scanned'], 1)
-        # 4. Test cutover does NOT block active worker node
-        disc_dir = self.database.parent / 'discovery'
-        disc_dir.mkdir(parents=True, exist_ok=True)
-        (disc_dir / 'cutover.json').write_text('{}')
-        status, lease_cutover = self.request('/api/v1/cluster/lease', method='POST', body={
-            'worker_id': 'cnc-do-worker-2',
-            'capacity': 5
-        })
-        self.assertEqual(status, 200)
-        self.assertGreater(len(lease_cutover.get('urls', [])), 0)
-
-        # 5. Test cluster stop
-        status, stop_res = self.request('/api/v1/cluster/stop', method='POST', body={})
-        self.assertEqual(status, 200)
-        self.assertTrue(stop_res['success'])
+        self.assertIn('cnc', cnc_res)
+        self.assertIn('providers', cnc_res)
+        self.assertIn('digitalocean', cnc_res['providers'])
 

@@ -1,0 +1,24 @@
+{
+  "controller_transport": "real REST API between servers",
+  "dns_included": false,
+  "fetched": 60000,
+  "fixture_requests": 60000,
+  "http_responses": 60000,
+  "mode": "tasks",
+  "rpc": {
+    "claim": {
+      "calls": 216,
+      "total_ms": 21745.915874
+    },
+    "heartbeat": {
+      "calls": 31,
+      "total_ms": 3463.775483
+    },
+    "submit": {
+      "calls": 795,
+      "total_ms": 80576.114902
+    }
+  },
+  "seconds_from_first_http": 156.536568457,
+  "target": "explicit worker loopback TLS endpoint"
+}

@@ -1,0 +1,235 @@
+{
+  "date": "2026-12-01",
+  "scope": "isolated real-worker canary; not a throughput benchmark",
+  "controller": "local through reverse SSH tunnel",
+  "workers": [
+    {
+      "worker": "canary-do-2",
+      "results": 11
+    },
+    {
+      "worker": "canary-do-1",
+      "results": 13
+    }
+  ],
+  "total_targets": 24,
+  "persisted_results": 24,
+  "later_supply_targets": 4,
+  "agent_pids_unchanged": true,
+  "cnc_before_after": {
+    "cnc-do-worker-1": "MainPID=12401\nNRestarts=0\nActiveState=active\nMainPID=5616\nNRestarts=0\nActiveState=active\n",
+    "cnc-do-worker-2": "MainPID=8306\nNRestarts=0\nActiveState=active\nMainPID=3544\nNRestarts=0\nActiveState=active\n"
+  },
+  "cnc_restarts_unchanged": true,
+  "cnc_services_modified": false,
+  "canary_resources": {
+    "concurrency_per_worker": 2,
+    "cpu_quota": "50%",
+    "memory_max_mib": 256
+  },
+  "cleanup": {
+    "cnc-do-worker-1": {
+      "canary_stopped": true,
+      "cnc_baseline_preserved": true
+    },
+    "cnc-do-worker-2": {
+      "canary_stopped": true,
+      "cnc_baseline_preserved": true
+    },
+    "reverse_tunnels_closed": true
+  },
+  "results": [
+    {
+      "task_id": 1,
+      "host": "example.com",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://example.com/"
+    },
+    {
+      "task_id": 2,
+      "host": "example.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://example.org/"
+    },
+    {
+      "task_id": 3,
+      "host": "github.com",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://github.com/"
+    },
+    {
+      "task_id": 4,
+      "host": "golang.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://go.dev/"
+    },
+    {
+      "task_id": 5,
+      "host": "wikipedia.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://www.wikipedia.org/"
+    },
+    {
+      "task_id": 6,
+      "host": "npmjs.com",
+      "status": 403,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://www.npmjs.com/"
+    },
+    {
+      "task_id": 7,
+      "host": "example.net",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://example.net/"
+    },
+    {
+      "task_id": 8,
+      "host": "nodejs.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://nodejs.org/en"
+    },
+    {
+      "task_id": 9,
+      "host": "go.dev",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://go.dev/"
+    },
+    {
+      "task_id": 10,
+      "host": "duckduckgo.com",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://duckduckgo.com/"
+    },
+    {
+      "task_id": 11,
+      "host": "mozilla.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://www.mozilla.org/"
+    },
+    {
+      "task_id": 12,
+      "host": "gitlab.com",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://about.gitlab.com/"
+    },
+    {
+      "task_id": 13,
+      "host": "python.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://www.python.org/"
+    },
+    {
+      "task_id": 14,
+      "host": "cloudflare.com",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://www.cloudflare.com/"
+    },
+    {
+      "task_id": 15,
+      "host": "ietf.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://www.ietf.org/"
+    },
+    {
+      "task_id": 16,
+      "host": "pypi.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://pypi.org/"
+    },
+    {
+      "task_id": 17,
+      "host": "commoncrawl.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://commoncrawl.org/"
+    },
+    {
+      "task_id": 18,
+      "host": "wordpress.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://wordpress.org/"
+    },
+    {
+      "task_id": 19,
+      "host": "iana.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://www.iana.org/"
+    },
+    {
+      "task_id": 20,
+      "host": "bing.com",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-1",
+      "final_url": "https://www.bing.com:443/?toWww=1&redig=E0491FBB83D34C30BD56102F5C907209"
+    },
+    {
+      "task_id": 21,
+      "host": "example.com",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://example.com/"
+    },
+    {
+      "task_id": 22,
+      "host": "go.dev",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://go.dev/"
+    },
+    {
+      "task_id": 23,
+      "host": "python.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://www.python.org/"
+    },
+    {
+      "task_id": 24,
+      "host": "iana.org",
+      "status": 200,
+      "outcome": "http_response",
+      "worker": "canary-do-2",
+      "final_url": "https://www.iana.org/"
+    }
+  ]
+}

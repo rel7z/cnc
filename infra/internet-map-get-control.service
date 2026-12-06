@@ -1,0 +1,25 @@
+[Unit]
+Description=Internet Map GET control plane
+After=network-online.target postgresql.service
+Wants=network-online.target
+[Service]
+User=internet-map
+WorkingDirectory=/opt/internet-map
+EnvironmentFile=/etc/internet-map/control.env
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.server --host 127.0.0.1 --host ${GET_PRIVATE_BIND} --port 3510 --data-dir /var/lib/internet-map/datasets --init
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+StateDirectory=internet-map
+StateDirectoryMode=0700
+Nice=5
+MemoryHigh=1536M
+MemoryMax=2048M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/internet-map
+ProtectHome=true
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+{
+  "kind": "synthetic-controller-only",
+  "website_requests": 0,
+  "reports": [
+    {
+      "mode": "tasks",
+      "rows": 10000,
+      "seconds": 2.493,
+      "persisted_per_second": 4010.6,
+      "claims": 10,
+      "domain_lease_heartbeat_entries": 10000
+    },
+    {
+      "mode": "dataset_blocks",
+      "rows": 10000,
+      "seconds": 3.227,
+      "persisted_per_second": 3098.7,
+      "claims": 1,
+      "domain_lease_heartbeat_entries": 0
+    }
+  ]
+}

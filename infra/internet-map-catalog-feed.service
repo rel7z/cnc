@@ -1,0 +1,14 @@
+[Unit]
+Description=Independent database-to-scan-queue feeder
+After=local-fs.target
+[Service]
+Type=simple
+WorkingDirectory=/opt/internet-map
+ExecStart=/usr/bin/python3 /opt/internet-map/discovery/catalog_feed.py --root /opt/internet-map/data/discovery --catalog /opt/internet-map/data/catalog.db --batch-size 20000
+Restart=always
+RestartSec=2
+Nice=5
+UMask=0077
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1455 @@
+{
+  "scope": "Eight-worker standalone Python WordPress probe; disjoint corpus, synchronized start. Not the production Go pipeline or sustained capacity.",
+  "workers": 8,
+  "unique_targets": 253,
+  "concurrency_per_worker": 32,
+  "corpus_sha256": "03db06c61d715dd0b78666db97125797054651e110517f8b5049454416dcb107",
+  "probe_sha256": "c82ffabdbb8acb5c438e1646f34369e36f4d1407974cbc8d8c5ff900faf2df5e",
+  "cluster_wall_seconds": 15.94842437497573,
+  "cluster_completed_hosts_per_second": 15.863636059056462,
+  "outcomes": {
+    "nxdomain": 180,
+    "no_evidence": 7,
+    "timeout": 63,
+    "transport": 1,
+    "probable": 1,
+    "verified": 1
+  },
+  "p95_task_ms": 8001.212005001435,
+  "all_services_preserved": true,
+  "worker_results": [
+    {
+      "hosts": 32,
+      "wall_seconds": 2.4241331739976886,
+      "cpu_seconds": 0.105314892,
+      "max_rss_kib": 42816,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "nxdomain": 31,
+        "no_evidence": 1
+      },
+      "results": [
+        {
+          "host": "solar-foundation281.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-news144.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-project259.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-community312.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-center248.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-foundation121.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-project209.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-tech126.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-charity143.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-community262.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-health105.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-charity223.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-community182.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-community112.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-foundation331.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-foundation231.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-charity163.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-center148.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-project179.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-foundation271.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-charity313.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-project309.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-center108.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-project249.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-news124.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "mozilla.org",
+          "outcome": "no_evidence",
+          "evidence": [],
+          "url": "https://www.mozilla.org/"
+        },
+        {
+          "host": "solar-blog337.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-project109.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-blog277.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-charity263.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-tech296.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-tech276.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        }
+      ],
+      "worker": "cnc-do-worker-1",
+      "completion_seconds": 2.578787459002342,
+      "service_baseline_before": "MainPID=5616\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=13261\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=5616\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=13261\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    },
+    {
+      "hosts": 32,
+      "wall_seconds": 8.070360087003792,
+      "cpu_seconds": 0.05210729199999997,
+      "max_rss_kib": 42328,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "timeout": 32
+      },
+      "results": [
+        {
+          "host": "science-tech266.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "peace-blog247.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "food-center188.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "arts-blog187.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "peace-health275.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "science-center238.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "ocean-tech236.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "future-news164.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "solar-health155.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "kids-news214.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "food-news174.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "music-tech226.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "climate-tech106.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "climate-open260.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "future-tech206.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "kids-news284.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "books-health315.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "arts-health145.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "kids-tech326.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "kids-community172.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "future-tech136.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "music-tech156.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "data-foundation151.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "arts-charity103.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "solar-project239.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "data-charity193.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "peace-project289.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "science-community252.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "books-blog147.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "climate-tech316.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "books-blog217.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "code-charity293.org",
+          "outcome": "timeout",
+          "evidence": []
+        }
+      ],
+      "worker": "cnc-do-worker-2",
+      "completion_seconds": 12.799403292010538,
+      "service_baseline_before": "MainPID=3544\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=9044\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=3544\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=9044\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    },
+    {
+      "hosts": 32,
+      "wall_seconds": 3.5167537900051684,
+      "cpu_seconds": 0.208420649,
+      "max_rss_kib": 42344,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "nxdomain": 29,
+        "no_evidence": 2,
+        "transport": 1
+      },
+      "results": [
+        {
+          "host": "music-news254.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-health205.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-foundation321.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-open270.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-center218.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-project129.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-blog227.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-foundation111.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-charity113.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-health305.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-community242.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-community322.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-news104.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-foundation141.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-foundation161.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-blog167.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-tech256.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-charity253.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-center228.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-center288.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-news324.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-center208.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-open240.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-open130.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-news244.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-tech146.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-center118.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-community302.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "redcross.org",
+          "outcome": "no_evidence",
+          "evidence": [],
+          "url": "https://www.redcross.org/"
+        },
+        {
+          "host": "ted.org",
+          "outcome": "transport",
+          "evidence": []
+        },
+        {
+          "host": "arts-foundation131.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "fsf.org",
+          "outcome": "no_evidence",
+          "evidence": [],
+          "url": "https://www.fsf.org/"
+        }
+      ],
+      "worker": "cnc-do-worker-3",
+      "completion_seconds": 3.6812222090084106,
+      "service_baseline_before": "MainPID=3537\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8264\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=3537\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8264\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    },
+    {
+      "hosts": 32,
+      "wall_seconds": 3.9588138929975685,
+      "cpu_seconds": 0.1558448010000002,
+      "max_rss_kib": 42332,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "nxdomain": 30,
+        "probable": 1,
+        "no_evidence": 1
+      },
+      "results": [
+        {
+          "host": "music-center198.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-health165.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-tech166.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-health175.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-project229.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-news194.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-tech186.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-project189.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-blog127.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-blog137.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-foundation241.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-charity333.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-blog287.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-community212.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-blog207.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-blog267.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-open220.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wordpress.org",
+          "outcome": "probable",
+          "evidence": [
+            "wp-content resource reference"
+          ],
+          "url": "https://wordpress.org/"
+        },
+        {
+          "host": "climate-tech246.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-foundation261.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-project119.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-project219.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-blog327.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-health285.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "eff.org",
+          "outcome": "no_evidence",
+          "evidence": [],
+          "url": "https://www.eff.org/"
+        },
+        {
+          "host": "science-open140.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-news334.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-open200.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-tech336.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-health295.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-tech196.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-charity273.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        }
+      ],
+      "worker": "cnc-do-worker-4",
+      "completion_seconds": 4.141929083969444,
+      "service_baseline_before": "MainPID=3549\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8407\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=3549\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8407\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    },
+    {
+      "hosts": 32,
+      "wall_seconds": 2.0987538850022247,
+      "cpu_seconds": 0.1131246629999999,
+      "max_rss_kib": 42916,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "nxdomain": 31,
+        "no_evidence": 1
+      },
+      "results": [
+        {
+          "host": "music-center338.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-center328.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-center138.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-news294.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-foundation301.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-news264.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-blog177.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-open120.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-foundation311.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-blog297.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-community142.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-blog157.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-community192.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-foundation181.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-blog107.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-news114.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-blog117.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-foundation221.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-health215.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-center318.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "data-project319.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-open330.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-open300.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-news154.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wikipedia.org",
+          "outcome": "no_evidence",
+          "evidence": [],
+          "url": "https://www.wikipedia.org/"
+        },
+        {
+          "host": "code-project279.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-health335.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-foundation191.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-center308.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-community102.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-project269.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-community162.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        }
+      ],
+      "worker": "cnc-do-worker-5",
+      "completion_seconds": 2.31433195900172,
+      "service_baseline_before": "MainPID=3543\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8211\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=3543\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8211\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    },
+    {
+      "hosts": 31,
+      "wall_seconds": 3.056015080997895,
+      "cpu_seconds": 0.101546841,
+      "max_rss_kib": 43048,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "nxdomain": 30,
+        "no_evidence": 1
+      },
+      "results": [
+        {
+          "host": "wildlife-health255.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-project159.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-open280.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-project149.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-center258.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-foundation171.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-community202.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-project199.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-blog257.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-news274.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-community272.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-foundation101.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-community152.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-open290.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-center128.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-blog307.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-health125.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-health135.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-open230.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "science-center168.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-news134.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-charity213.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-tech286.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "python.org",
+          "outcome": "no_evidence",
+          "evidence": [],
+          "url": "https://www.python.org/"
+        },
+        {
+          "host": "future-community122.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-open160.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-health185.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-charity133.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-open180.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-news184.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-blog237.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        }
+      ],
+      "worker": "cnc-do-worker-6",
+      "completion_seconds": 3.1968069169670343,
+      "service_baseline_before": "MainPID=3551\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8284\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=3551\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8284\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    },
+    {
+      "hosts": 31,
+      "wall_seconds": 8.033631647995207,
+      "cpu_seconds": 0.06424537799999985,
+      "max_rss_kib": 43116,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "timeout": 31
+      },
+      "results": [
+        {
+          "host": "whitehouse.gov",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "ocean-center278.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "future-community332.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "ocean-community292.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "solar-charity183.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "peace-charity303.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "books-health245.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "food-tech216.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "solar-blog197.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "music-open310.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "climate-open190.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "data-charity123.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "data-foundation291.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "music-community282.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "arts-project299.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "arts-charity243.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "books-project329.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "science-news224.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "solar-foundation211.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-project339.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "archive.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "data-health235.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "food-community132.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "solar-health225.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "code-charity153.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "solar-project169.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "science-open210.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "ocean-open320.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "kids-center158.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "khanacademy.org",
+          "outcome": "timeout",
+          "evidence": []
+        },
+        {
+          "host": "future-center178.org",
+          "outcome": "timeout",
+          "evidence": []
+        }
+      ],
+      "worker": "cnc-do-worker-7",
+      "completion_seconds": 15.94842437497573,
+      "service_baseline_before": "MainPID=3562\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8308\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=3562\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=8308\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    },
+    {
+      "hosts": 31,
+      "wall_seconds": 3.2976216840033885,
+      "cpu_seconds": 0.09429531800000002,
+      "max_rss_kib": 43072,
+      "aiohttp_version": "3.13.2",
+      "outcomes": {
+        "nxdomain": 29,
+        "no_evidence": 1,
+        "verified": 1
+      },
+      "results": [
+        {
+          "host": "ocean-tech306.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-blog317.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-foundation251.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "books-charity203.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "peace-charity233.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-open250.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-news234.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "solar-charity323.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-news204.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "ocean-community222.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-health325.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-community232.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-charity283.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-foundation201.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-open340.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-news304.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-center298.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "apache.org",
+          "outcome": "no_evidence",
+          "evidence": [],
+          "url": "https://apache.org/"
+        },
+        {
+          "host": "ocean-open110.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-health265.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "kids-tech116.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "food-news314.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "wildlife-health115.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "climate-tech176.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "techcrunch.com",
+          "outcome": "verified",
+          "evidence": [
+            "wp-content resource reference",
+            "wp-includes resource reference"
+          ],
+          "url": "https://techcrunch.com/"
+        },
+        {
+          "host": "code-project139.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-center268.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "arts-charity173.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "future-open150.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "music-open170.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        },
+        {
+          "host": "code-health195.org",
+          "outcome": "nxdomain",
+          "evidence": []
+        }
+      ],
+      "worker": "cnc-do-worker-8",
+      "completion_seconds": 3.435512166994158,
+      "service_baseline_before": "MainPID=4266\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=9260\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "service_baseline_after": "MainPID=4266\nNRestarts=0\nId=cnc-worker.service\nActiveState=active\n\nMainPID=9260\nNRestarts=0\nId=internet-map-get-agent.service\nActiveState=active\n",
+      "services_preserved": true
+    }
+  ],
+  "limitations": [
+    "Small sample: 253 unique catalog hosts; not a representative sustained internet-scale benchmark.",
+    "Standalone existing Python WordPress probe on all eight workers; production Go GET agents do not yet classify WordPress.",
+    "Single synchronized round with 31\u201332 disjoint hosts per worker; no corpus repetition or multiplication by worker count.",
+    "Cluster elapsed time includes remote process completion and result delivery after the start barrier; worker task timing is separately recorded.",
+    "No_evidence is not proof WordPress is absent; verified/probable are detector labels, not independent ground truth.",
+    "No central production result-persistence or S3 write is included in this benchmark."
+  ],
+  "conclusion": "Current eight-worker Python WordPress scanner is slow on this failure-heavy corpus; no evidence supporting 50k hosts/s. DNS/timeout-heavy outcomes require further diagnosis before scaling concurrency."
+}

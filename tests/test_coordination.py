@@ -99,5 +99,5 @@ class CoordinationTests(unittest.TestCase):
             raw=b'POST /api/v1/cluster/lease HTTP/1.0\r\nAuthorization: Bearer test-key\r\nContent-Length: 2\r\n\r\n{}'
             connection=Connection(raw);handler(root/'catalog.db','test-key')(connection,('127.0.0.1',1234),None)
             header,body=connection.output.getvalue().split(b'\r\n\r\n',1)
-            self.assertIn(b'200',header.splitlines()[0]);reply=json.loads(body)
-            self.assertEqual(reply['urls'],[]);self.assertTrue(reply['legacy_draining'])
+            self.assertIn(b'410',header.splitlines()[0]);reply=json.loads(body)
+            self.assertIn('Go WordPress',reply['error'])

@@ -1,0 +1,545 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	bolt "go.etcd.io/bbolt"
+	"log"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+type BlockTarget struct {
+	ID         int64   `json:"id"`
+	Host       string  `json:"host"`
+	Attempt    int     `json:"attempt"`
+	DueAt      float64 `json:"due_at"`
+	BlockID    string  `json:"block_id"`
+	Generation int64   `json:"generation"`
+}
+type DatasetBlock struct {
+	ID         string        `json:"id"`
+	Generation int64         `json:"generation"`
+	Targets    []BlockTarget `json:"targets,omitempty"`
+	Count      int           `json:"count"`
+	State      string        `json:"state"`
+}
+type BlockResult struct {
+	Result
+	BlockID string `json:"block_id"`
+	Attempt int    `json:"attempt"`
+}
+type blockPermission struct {
+	generation int64
+	until      time.Time
+	paused     bool
+}
+type blockEngine struct {
+	a                 *Agent
+	mu                sync.Mutex
+	permissions       map[string]blockPermission
+	flying            sync.Map
+	fetches           sync.WaitGroup
+	nextClaim         time.Time
+	waited            atomic.Int64
+	persisted         atomic.Int64
+	started           time.Time
+	previousTime      time.Time
+	previousCompleted int64
+	previousResponses int64
+	previousTemporary int64
+	baseline          errorBaseline
+	saturated         int
+}
+
+func targetKey(t BlockTarget) []byte { return []byte(fmt.Sprintf("%s/%020d", t.BlockID, t.ID)) }
+func (b *blockEngine) allowed(t BlockTarget) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p, ok := b.permissions[t.BlockID]
+	return ok && p.generation == t.Generation && !p.paused && time.Now().Before(p.until)
+}
+func (b *blockEngine) snapshot() ([]DatasetBlock, int, int, error) {
+	blocks := []DatasetBlock{}
+	queued, pending := 0, 0
+	err := b.a.DB.View(func(tx *bolt.Tx) error {
+		queued = tx.Bucket([]byte("block_queue")).Stats().KeyN
+		pending = tx.Bucket([]byte("block_pending")).Stats().KeyN
+		return tx.Bucket([]byte("blocks")).ForEach(func(k, v []byte) error {
+			var item DatasetBlock
+			if err := json.Unmarshal(v, &item); err != nil {
+				return err
+			}
+			blocks = append(blocks, item)
+			return nil
+		})
+	})
+	return blocks, queued, pending, err
+}
+func (b *blockEngine) save(block DatasetBlock, started time.Time) error {
+	old, _, _, err := b.snapshot()
+	if err != nil {
+		return err
+	}
+	for _, previous := range old {
+		if previous.ID == block.ID && previous.Generation != block.Generation {
+			if err := b.drop(previous.ID, previous.Generation); err != nil {
+				return err
+			}
+		}
+	}
+	count := len(block.Targets)
+	block.Count = count
+	err = b.a.DB.Update(func(tx *bolt.Tx) error {
+		q := tx.Bucket([]byte("block_queue"))
+		for _, t := range block.Targets {
+			t.BlockID = block.ID
+			t.Generation = block.Generation
+			raw, e := json.Marshal(t)
+			if e != nil {
+				return e
+			}
+			if e = q.Put(targetKey(t), raw); e != nil {
+				return e
+			}
+		}
+		block.Targets = nil
+		raw, e := json.Marshal(block)
+		if e != nil {
+			return e
+		}
+		return tx.Bucket([]byte("blocks")).Put([]byte(block.ID), raw)
+	})
+	if err == nil {
+		b.mu.Lock()
+		b.permissions[block.ID] = blockPermission{generation: block.Generation, until: started.Add(110 * time.Second), paused: block.State != "" && block.State != "running"}
+		b.mu.Unlock()
+	}
+	return err
+}
+func (b *blockEngine) drop(id string, generation int64) error {
+	b.mu.Lock()
+	if p, ok := b.permissions[id]; ok && p.generation == generation {
+		delete(b.permissions, id)
+	}
+	b.mu.Unlock()
+	return b.a.DB.Update(func(tx *bolt.Tx) error {
+		raw := tx.Bucket([]byte("blocks")).Get([]byte(id))
+		if raw == nil {
+			return nil
+		}
+		var current DatasetBlock
+		if err := json.Unmarshal(raw, &current); err != nil {
+			return err
+		}
+		if current.Generation != generation {
+			return nil
+		}
+		for _, name := range []string{"block_queue", "block_pending"} {
+			bucket := tx.Bucket([]byte(name))
+			keys := [][]byte{}
+			err := bucket.ForEach(func(k, v []byte) error {
+				var item struct {
+					BlockID string `json:"block_id"`
+				}
+				if e := json.Unmarshal(v, &item); e != nil {
+					return e
+				}
+				if item.BlockID == id {
+					keys = append(keys, append([]byte(nil), k...))
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			for _, k := range keys {
+				if err := bucket.Delete(k); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Bucket([]byte("blocks")).Delete([]byte(id))
+	})
+}
+func (b *blockEngine) renew(ctx context.Context) error {
+	blocks, queued, pending, err := b.snapshot()
+	if err != nil {
+		return err
+	}
+	leases := []map[string]any{}
+	for _, item := range blocks {
+		leases = append(leases, map[string]any{"id": item.ID, "generation": item.Generation})
+	}
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	now := time.Now()
+	elapsed := max(1, now.Sub(b.previousTime).Seconds())
+	completed := b.a.Completed.Load()
+	responses := b.a.Responses.Load()
+	temporary := b.a.Temporary.Load()
+	cpu, available := resources()
+	used, limit := cgroupMemory()
+	pressure := (available > 0 && available < 320<<20) || (limit > 0 && used > limit*85/100) || pending > 16384
+	if cpu > 96 {
+		b.saturated++
+	} else {
+		b.saturated = 0
+	}
+	b.baseline.observe(completed-b.previousCompleted, temporary-b.previousTemporary, b.a.Limit.Load(), pressure)
+	if b.a.Adaptive && (!b.previousTime.IsZero()) {
+		b.a.Limit.Store(nextConcurrency(b.a.Limit.Load(), int64(b.a.Maximum), responses-b.previousResponses, cpu, b.saturated, b.baseline.degraded, pressure))
+	}
+
+	metrics := map[string]any{"version": "go-dataset-blocks-plugins-v2", "capabilities": []string{"dataset_blocks_v1"}, "local_queue_depth": queued, "spool_pending": pending, "active": b.a.Active.Load(), "concurrency": b.a.Limit.Load(), "completed_total": b.a.Completed.Load(), "completed_per_second": float64(b.a.Completed.Load()) / max(1, time.Since(b.started).Seconds()), "persisted_per_second": float64(b.persisted.Load()) / max(1, time.Since(b.started).Seconds()), "target_wait_seconds": float64(b.waited.Load()) / 1e9, "heap_bytes": mem.Alloc, "cpu_percent": cpu, "available_memory_bytes": available, "resource_pressure": pressure, "http_responses_per_second": float64(responses-b.previousResponses) / elapsed}
+	var response struct {
+		Renewed []struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"renewed"`
+		Tuning struct {
+			Maximum int64 `json:"max_concurrency"`
+		} `json:"tuning"`
+	}
+	if !b.previousTime.IsZero() {
+		metrics["completed_per_second"] = float64(completed-b.previousCompleted) / elapsed
+	}
+	b.previousTime = now
+	b.previousCompleted = completed
+	b.previousResponses = responses
+	b.previousTemporary = temporary
+	started := time.Now()
+	if err = b.a.post(ctx, "blocks-heartbeat", map[string]any{"leases": leases, "resources": metrics}, &response); err != nil {
+		return err
+	}
+	valid := map[string]string{}
+	for _, r := range response.Renewed {
+		valid[r.ID] = r.State
+	}
+	for _, block := range blocks {
+		state, ok := valid[block.ID]
+		if !ok {
+			if err := b.drop(block.ID, block.Generation); err != nil {
+				return err
+			}
+			continue
+		}
+		b.mu.Lock()
+		b.permissions[block.ID] = blockPermission{generation: block.Generation, until: started.Add(110 * time.Second), paused: state != "running"}
+		b.mu.Unlock()
+	}
+	if response.Tuning.Maximum > 0 {
+		b.a.Limit.Store(min(int64(b.a.Maximum), response.Tuning.Maximum))
+	}
+	return nil
+}
+func (b *blockEngine) dispatch(ctx context.Context) error {
+	blocks, queued, pending, err := b.snapshot()
+	if err != nil {
+		return err
+	}
+	// Leave the disk spool bounded if the controller cannot accept results.
+	if pending >= 100000 {
+		return nil
+	}
+	var disk syscall.Statfs_t
+	if err := syscall.Statfs(filepath.Dir(b.a.DB.Path()), &disk); err != nil {
+		return err
+	}
+	if disk.Bavail*uint64(disk.Bsize) < 512<<20 {
+		return nil
+	}
+	if free := hostAvailableMemory(); free > 0 && free < 320<<20 {
+		return nil
+	}
+	slots := min(256, int(b.a.Limit.Load()-b.a.Active.Load()))
+	if slots > 0 {
+		if queued == 0 {
+			b.waited.Add(int64(20 * time.Millisecond))
+		}
+		selected := []BlockTarget{}
+		// Reserve against the latest queue under the writer barrier. A read
+		// snapshot can retain a target after a concurrent result commit removes
+		// it and clears flying, causing the same attempt to execute twice.
+		err = b.a.DB.Update(func(tx *bolt.Tx) error {
+			cursor := tx.Bucket([]byte("block_queue")).Cursor()
+			for k, v := cursor.First(); k != nil && len(selected) < slots; k, v = cursor.Next() {
+				var t BlockTarget
+				if e := json.Unmarshal(v, &t); e != nil {
+					return e
+				}
+				if t.DueAt > float64(time.Now().Unix()) || !b.allowed(t) {
+					continue
+				}
+				key := string(k)
+				if _, busy := b.flying.LoadOrStore(key, true); busy {
+					continue
+				}
+				selected = append(selected, t)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, t := range selected {
+			b.a.Active.Add(1)
+			b.fetches.Add(1)
+			go func(t BlockTarget) {
+				defer b.fetches.Done()
+				defer b.a.Active.Add(-1)
+				defer b.flying.Delete(string(targetKey(t)))
+				if !b.allowed(t) {
+					return
+				}
+				result := BlockResult{Result: Result{FetchResult: b.a.Fetcher.Fetch(ctx, t.Host), TaskID: t.ID, Generation: t.Generation, AttemptID: uuid(), ObservedAt: time.Now().UTC()}, BlockID: t.BlockID, Attempt: t.Attempt}
+				err := b.a.DB.Batch(func(tx *bolt.Tx) error {
+					// Stale in-flight work must not resurrect a dropped block.
+					rawBlock := tx.Bucket([]byte("blocks")).Get([]byte(t.BlockID))
+					if rawBlock == nil {
+						return nil
+					}
+					var block DatasetBlock
+					if e := json.Unmarshal(rawBlock, &block); e != nil {
+						return e
+					}
+					if block.Generation != t.Generation {
+						return nil
+					}
+					raw, e := json.Marshal(result)
+					if e != nil {
+						return e
+					}
+					if e = tx.Bucket([]byte("block_pending")).Put([]byte(result.AttemptID), raw); e != nil {
+						return e
+					}
+					return tx.Bucket([]byte("block_queue")).Delete(targetKey(t))
+				})
+				if err != nil {
+					log.Printf("block spool write: %v", err)
+					return
+				}
+				b.a.Completed.Add(1)
+				if result.Status > 0 {
+					b.a.Responses.Add(1)
+				}
+				if result.Outcome == "timeout" || result.Outcome == "dns_temporary" || result.Outcome == "transport" || result.Outcome == "rate_limited" {
+					b.a.Temporary.Add(1)
+				}
+			}(t)
+		}
+	}
+	total := 0
+	known := []string{}
+	for _, item := range blocks {
+		total += item.Count
+		known = append(known, item.ID)
+	}
+	if len(blocks) < 2 && (len(blocks) == 0 || queued <= max(1, total*30/100)) && time.Now().After(b.nextClaim) {
+		b.nextClaim = time.Now().Add(time.Second)
+		var response struct {
+			Block *DatasetBlock `json:"block"`
+		}
+		started := time.Now()
+		if err = b.a.post(ctx, "blocks-claim", map[string]any{"known": known, "capabilities": []string{"dataset_blocks_v1"}}, &response); err != nil {
+			return err
+		}
+		if response.Block != nil {
+			b.nextClaim = time.Now()
+			return b.save(*response.Block, started)
+		}
+	}
+	return nil
+}
+func (b *blockEngine) upload(ctx context.Context) error {
+	batch := []BlockResult{}
+	blockID := ""
+	generation := int64(0)
+	size := 0
+	err := b.a.DB.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket([]byte("block_pending")).Cursor()
+		for k, v := c.First(); k != nil && len(batch) < 1024; k, v = c.Next() {
+			var r BlockResult
+			if e := json.Unmarshal(v, &r); e != nil {
+				return e
+			}
+			if blockID == "" {
+				blockID = r.BlockID
+				generation = r.Generation
+			}
+			if r.BlockID != blockID || r.Generation != generation {
+				continue
+			}
+			if size+len(v) > 6<<20 {
+				break
+			}
+			size += len(v)
+			batch = append(batch, r)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(batch) > 0 {
+		var response struct {
+			Persisted []string      `json:"persisted"`
+			Discarded []string      `json:"discarded"`
+			Retry     []BlockTarget `json:"retry"`
+		}
+		if err = b.a.post(ctx, "blocks-submit", map[string]any{"block_id": blockID, "generation": generation, "results": batch}, &response); err != nil {
+			return err
+		}
+		sent := map[string]bool{}
+		for _, r := range batch {
+			sent[r.AttemptID] = true
+		}
+		for _, id := range append(response.Persisted, response.Discarded...) {
+			if !sent[id] {
+				return fmt.Errorf("invalid block result acknowledgement")
+			}
+		}
+		err = b.a.DB.Update(func(tx *bolt.Tx) error {
+			for _, id := range append(response.Persisted, response.Discarded...) {
+				if err := tx.Bucket([]byte("block_pending")).Delete([]byte(id)); err != nil {
+					return err
+				}
+			}
+			raw := tx.Bucket([]byte("blocks")).Get([]byte(blockID))
+			if raw == nil {
+				return nil
+			}
+			var current DatasetBlock
+			if err := json.Unmarshal(raw, &current); err != nil {
+				return err
+			}
+			if current.Generation != generation {
+				return nil
+			}
+			for _, t := range response.Retry {
+				t.BlockID = blockID
+				t.Generation = generation
+				raw, e := json.Marshal(t)
+				if e != nil {
+					return e
+				}
+				if e = tx.Bucket([]byte("block_queue")).Put(targetKey(t), raw); e != nil {
+					return e
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			b.persisted.Add(int64(len(response.Persisted)))
+		}
+		return err
+	}
+	blocks, _, _, err := b.snapshot()
+	if err != nil {
+		return err
+	}
+	for _, block := range blocks {
+		empty := true
+		err = b.a.DB.View(func(tx *bolt.Tx) error {
+			for _, name := range []string{"block_queue", "block_pending"} {
+				e := tx.Bucket([]byte(name)).ForEach(func(k, v []byte) error {
+					var item struct {
+						BlockID string `json:"block_id"`
+					}
+					if e := json.Unmarshal(v, &item); e != nil {
+						return e
+					}
+					if item.BlockID == block.ID {
+						empty = false
+					}
+					return nil
+				})
+				if e != nil {
+					return e
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if !empty {
+			continue
+		}
+		var response struct {
+			Complete bool `json:"complete"`
+			Stale    bool `json:"stale"`
+		}
+		if err = b.a.post(ctx, "blocks-complete", map[string]any{"block_id": block.ID, "generation": block.Generation}, &response); err != nil {
+			return err
+		}
+		if response.Complete || response.Stale {
+			if err = b.drop(block.ID, block.Generation); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+func (a *Agent) RunBlocks(ctx context.Context) error {
+	if err := a.DB.View(func(tx *bolt.Tx) error {
+		if tx.Bucket([]byte("pending")).Stats().KeyN > 0 {
+			return fmt.Errorf("legacy result spool is not empty; drain with -dispatch tasks before switching")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := a.DB.Update(func(tx *bolt.Tx) error {
+		for _, name := range []string{"blocks", "block_queue", "block_pending"} {
+			if _, e := tx.CreateBucketIfNotExists([]byte(name)); e != nil {
+				return e
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	b := &blockEngine{a: a, permissions: map[string]blockPermission{}, started: time.Now()}
+	// No work can execute after restart until the controller validates ownership.
+	if err := b.renew(ctx); err != nil {
+		log.Printf("block startup validation: %v", err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var loops sync.WaitGroup
+	for _, loop := range []struct {
+		period time.Duration
+		fn     func(context.Context) error
+	}{{10 * time.Second, b.renew}, {100 * time.Millisecond, b.upload}, {20 * time.Millisecond, b.dispatch}} {
+		loops.Add(1)
+		go func(period time.Duration, fn func(context.Context) error) {
+			defer loops.Done()
+			timer := time.NewTimer(0)
+			defer timer.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+					err := fn(ctx)
+					if err != nil {
+						log.Printf("block engine: %v", err)
+						timer.Reset(time.Second)
+					} else {
+						timer.Reset(period)
+					}
+				}
+			}
+		}(loop.period, loop.fn)
+	}
+	<-ctx.Done()
+	loops.Wait()
+	b.fetches.Wait()
+	return nil
+}

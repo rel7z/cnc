@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish verified Go WordPress results to one cumulative file
+After=internet-map-get-control.service
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/internet-map
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.wordpress_export --destination /opt/cnc/merged/wordpress.txt --state /var/lib/internet-map/wordpress-export.json
+Nice=10
+MemoryMax=128M
+UMask=0022
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/cnc/merged /var/lib/internet-map /run/lock
+ProtectHome=true

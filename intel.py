@@ -235,7 +235,7 @@ SIGNATURE_RULES = [
 
 
 def init_intel_tables(db):
-    """Ensure database schema has page_contents with asset fields and FTS tables."""
+    """Ensure database schema has page_contents with asset and cloud-shard fields."""
     db.executescript("""
         CREATE TABLE IF NOT EXISTS page_contents (
             url TEXT PRIMARY KEY,
@@ -251,6 +251,11 @@ def init_intel_tables(db):
             icon_hash TEXT DEFAULT '',
             ip_address TEXT DEFAULT '',
             port INTEGER DEFAULT 80,
+            storage_tier TEXT DEFAULT 'local',
+            drive_file_id TEXT DEFAULT '',
+            shard_name TEXT DEFAULT '',
+            shard_offset INTEGER DEFAULT 0,
+            shard_length INTEGER DEFAULT 0,
             scanned_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS page_contents_host ON page_contents(host);
@@ -260,16 +265,21 @@ def init_intel_tables(db):
     # Self-healing migration for existing databases
     try:
         cols = {r[1] for r in db.execute("PRAGMA table_info(page_contents)").fetchall()}
-        if "server" not in cols:
-            db.execute("ALTER TABLE page_contents ADD COLUMN server TEXT DEFAULT ''")
-        if "banner" not in cols:
-            db.execute("ALTER TABLE page_contents ADD COLUMN banner TEXT DEFAULT ''")
-        if "icon_hash" not in cols:
-            db.execute("ALTER TABLE page_contents ADD COLUMN icon_hash TEXT DEFAULT ''")
-        if "ip_address" not in cols:
-            db.execute("ALTER TABLE page_contents ADD COLUMN ip_address TEXT DEFAULT ''")
-        if "port" not in cols:
-            db.execute("ALTER TABLE page_contents ADD COLUMN port INTEGER DEFAULT 80")
+        migrations = [
+            ("server", "TEXT DEFAULT ''"),
+            ("banner", "TEXT DEFAULT ''"),
+            ("icon_hash", "TEXT DEFAULT ''"),
+            ("ip_address", "TEXT DEFAULT ''"),
+            ("port", "INTEGER DEFAULT 80"),
+            ("storage_tier", "TEXT DEFAULT 'local'"),
+            ("drive_file_id", "TEXT DEFAULT ''"),
+            ("shard_name", "TEXT DEFAULT ''"),
+            ("shard_offset", "INTEGER DEFAULT 0"),
+            ("shard_length", "INTEGER DEFAULT 0"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in cols:
+                db.execute(f"ALTER TABLE page_contents ADD COLUMN {col_name} {col_def}")
     except Exception:
         pass
 
@@ -278,9 +288,8 @@ def init_intel_tables(db):
             CREATE INDEX IF NOT EXISTS page_contents_server ON page_contents(server);
             CREATE INDEX IF NOT EXISTS page_contents_status ON page_contents(status_code);
             CREATE INDEX IF NOT EXISTS page_contents_icon ON page_contents(icon_hash);
+            CREATE INDEX IF NOT EXISTS page_contents_tier ON page_contents(storage_tier);
         """)
-    except Exception:
-        pass
     except Exception:
         pass
 
@@ -449,6 +458,7 @@ def index_page(
                 status_code = excluded.status_code,
                 title = excluded.title,
                 html = CASE WHEN excluded.html != '' THEN excluded.html ELSE page_contents.html END,
+                storage_tier = CASE WHEN excluded.html != '' THEN 'local' ELSE page_contents.storage_tier END,
                 headers_json = excluded.headers_json,
                 signatures_json = excluded.signatures_json,
                 content_length = excluded.content_length,
@@ -530,6 +540,7 @@ def index_pages_batch(db, records: list[dict]) -> list[dict]:
                     status_code = excluded.status_code,
                     title = excluded.title,
                     html = CASE WHEN excluded.html != '' THEN excluded.html ELSE page_contents.html END,
+                    storage_tier = CASE WHEN excluded.html != '' THEN 'local' ELSE page_contents.storage_tier END,
                     headers_json = excluded.headers_json,
                     signatures_json = excluded.signatures_json,
                     content_length = excluded.content_length,
@@ -646,6 +657,9 @@ def search_intel(db, query: str = "", signature: str = "", page: int = 1, limit:
         elif field in ("ip", "ip_address"):
             clause = "p.ip_address LIKE ?"
             params.append(f"%{val}%")
+        elif field in ("tier", "storage_tier"):
+            clause = "lower(coalesce(p.storage_tier, 'local')) = lower(?)"
+            params.append(val)
         elif field == "text":
             clause = "(instr(lower(p.title), lower(?)) > 0 OR instr(lower(p.host), lower(?)) > 0 OR instr(lower(coalesce(p.server, '')), lower(?)) > 0 OR instr(lower(p.html), lower(?)) > 0)"
             params.extend([val, val, val, val])
@@ -668,6 +682,9 @@ def search_intel(db, query: str = "", signature: str = "", page: int = 1, limit:
     fetch_sql = f"""
         SELECT p.url, p.host, p.title, p.status_code, p.content_length, p.scanned_at,
                p.server, p.banner, p.icon_hash, p.ip_address, p.port,
+               coalesce(p.storage_tier, 'local') as storage_tier,
+               coalesce(p.drive_file_id, '') as drive_file_id,
+               coalesce(p.shard_name, '') as shard_name,
                p.signatures_json, p.headers_json, p.html
         FROM page_contents p
         WHERE {where_sql}
@@ -713,6 +730,9 @@ def search_intel(db, query: str = "", signature: str = "", page: int = 1, limit:
             "icon_hash": r["icon_hash"] or "",
             "ip_address": r["ip_address"] or "",
             "port": r["port"] or (443 if r["url"].startswith("https") else 80),
+            "storage_tier": r["storage_tier"],
+            "drive_file_id": r["drive_file_id"],
+            "shard_name": r["shard_name"],
             "content_length": r["content_length"],
             "scanned_at": r["scanned_at"],
             "signatures": sigs,

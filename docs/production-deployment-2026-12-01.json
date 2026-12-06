@@ -1,0 +1,348 @@
+{
+  "started_at": 1796076713.2578182,
+  "datasets": [
+    {
+      "id": "afca2396-3ca1-49ae-8648-df0855a50b1b",
+      "kind": "txt",
+      "domains": 10,
+      "s3": [
+        {
+          "kind": "raw_receipt",
+          "bytes": 322,
+          "restored_sha256_verified": true
+        },
+        {
+          "kind": "normalized_receipt",
+          "bytes": 153,
+          "restored_sha256_verified": true
+        }
+      ]
+    },
+    {
+      "id": "6911fb7c-ff64-4714-9f17-8d4db88f57ac",
+      "kind": "csv",
+      "domains": 10,
+      "s3": [
+        {
+          "kind": "raw_receipt",
+          "bytes": 274,
+          "restored_sha256_verified": true
+        },
+        {
+          "kind": "normalized_receipt",
+          "bytes": 153,
+          "restored_sha256_verified": true
+        }
+      ]
+    }
+  ],
+  "run_id": "f3c4c09b-53c6-486a-93a5-24e6aa120665",
+  "state": "completed",
+  "results": 20,
+  "http_responses": 20,
+  "wall_seconds": 5.04,
+  "workers": [
+    {
+      "id": "get-cnc-do-worker-1",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:02.844501+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 2568448,
+        "concurrency": 48,
+        "cpu_percent": 34.646670055922726,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 3403878400,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    },
+    {
+      "id": "get-cnc-do-worker-2",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:03.050790+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 971144,
+        "concurrency": 32,
+        "cpu_percent": 46.37570188871874,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 2906009600,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    },
+    {
+      "id": "get-cnc-do-worker-3",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:02.727736+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 613896,
+        "concurrency": 32,
+        "cpu_percent": 39.785495403472936,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 2734358528,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    },
+    {
+      "id": "get-cnc-do-worker-4",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:02.836292+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 3084392,
+        "concurrency": 32,
+        "cpu_percent": 30.619469026548675,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 4665356288,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    },
+    {
+      "id": "get-cnc-do-worker-5",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:02.837615+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 3075304,
+        "concurrency": 32,
+        "cpu_percent": 25.70921985815603,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 4935811072,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    },
+    {
+      "id": "get-cnc-do-worker-6",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:03.483515+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 2730128,
+        "concurrency": 32,
+        "cpu_percent": 57.90142276422765,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 2901061632,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    },
+    {
+      "id": "get-cnc-do-worker-7",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:02.649470+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 1815512,
+        "concurrency": 48,
+        "cpu_percent": 66.93753174200101,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 2933616640,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    },
+    {
+      "id": "get-cnc-do-worker-8",
+      "hostname": "",
+      "version": "",
+      "revoked": false,
+      "heartbeat_at": "2026-12-01 05:13:03.198032+07:00",
+      "resources": {
+        "active": 0,
+        "version": "get-engine-v2",
+        "heap_bytes": 1928640,
+        "concurrency": 32,
+        "cpu_percent": 46.74661903546823,
+        "spool_pending": 0,
+        "buffered_leases": 0,
+        "completed_per_second": 0,
+        "available_memory_bytes": 2286899200,
+        "http_responses_per_second": 0,
+        "temporary_errors_per_second": 0
+      }
+    }
+  ],
+  "cross_dataset_independent": true,
+  "fleet_checks": [
+    {
+      "worker": "cnc-do-worker-1",
+      "services": [
+        "MainPID=13261",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=5616",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    },
+    {
+      "worker": "cnc-do-worker-2",
+      "services": [
+        "MainPID=9044",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=3544",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    },
+    {
+      "worker": "cnc-do-worker-3",
+      "services": [
+        "MainPID=8264",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=3537",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    },
+    {
+      "worker": "cnc-do-worker-4",
+      "services": [
+        "MainPID=8407",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=3549",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    },
+    {
+      "worker": "cnc-do-worker-5",
+      "services": [
+        "MainPID=8211",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=3543",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    },
+    {
+      "worker": "cnc-do-worker-6",
+      "services": [
+        "MainPID=8284",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=3551",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    },
+    {
+      "worker": "cnc-do-worker-7",
+      "services": [
+        "MainPID=8308",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=3562",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    },
+    {
+      "worker": "cnc-do-worker-8",
+      "services": [
+        "MainPID=9260",
+        "NRestarts=0",
+        "ActiveState=active",
+        "MainPID=4266",
+        "NRestarts=0",
+        "ActiveState=active"
+      ],
+      "homepage_status": 200,
+      "outcome": "http_response"
+    }
+  ],
+  "dashboard": {
+    "url": "http://127.0.0.1:13501/",
+    "browser_verified": [
+      "datasets",
+      "workforce",
+      "results"
+    ],
+    "transport": "SSH loopback tunnel"
+  },
+  "capacity_benchmark": false,
+  "later_supply": {
+    "run_id": "84915a91-60b0-4dca-8598-40fb1efdcf3b",
+    "results": 20,
+    "state": "completed",
+    "all_eight_agent_pids_unchanged": true,
+    "pids": [
+      "13261",
+      "9044",
+      "8264",
+      "8407",
+      "8211",
+      "8284",
+      "8308",
+      "9260"
+    ]
+  },
+  "completion_audit": {
+    "independent_control_and_ui": "systemd active, zero restarts; controller loopback/private only; UI loopback only",
+    "eight_permanent_agents": "all eight active, heartbeating, matching binary; direct HTTP GET checked on every server",
+    "dataset_to_storage_to_get": "TXT and CSV each ready with ten domains; four S3 objects downloaded and checksummed; 20 persisted HTTP responses",
+    "continuous_refill": "second explicit run completed with 20 results; all eight permanent agent PIDs unchanged",
+    "dashboard": "Dataset, Workforce and Results inspected in live production browser",
+    "cnc_isolation": "installer compared CNC PID/restart baseline on each worker; controller CNC PID 5817 and NRestarts 0 preserved",
+    "scope_limit": "generic GET deployment completed; sustained throughput target, CMS intelligence and large historical migration are separate work"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "started_epoch": 1796443886.2445476,
+  "unit": "internet-map-block-validation-controller",
+  "planned_seconds": 15,
+  "restart_requested_epoch": 1796443911.7802048,
+  "elapsed_seconds": 25.535657167434692,
+  "api_restored_epoch": 1796443933.6885996,
+  "observed_api_probe_delay_seconds": 47.44405198097229,
+  "first_post_outage_commit_second": "2026-12-05T11:12:02+07:00",
+  "commit_gap_seconds_from_stop_request": 35.755452394485474,
+  "measurement_note": "Commit bucket has one-second resolution; probe timestamp is an upper bound on restoration, not exact downtime."
+}

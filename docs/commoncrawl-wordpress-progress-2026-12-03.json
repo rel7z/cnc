@@ -1,0 +1,116 @@
+{
+  "controller": "cnc-do-controller",
+  "dataset_id": "112ea574-5a2e-4853-95b7-58b6e4819c73",
+  "run_id": "edcd59b5-3891-4f22-b9e4-abbad6e91f0f",
+  "target_unique_verified_wordpress": 500000,
+  "last_observed_unique_verified_wordpress": 456694,
+  "target_achieved": false,
+  "source_domains": 20000000,
+  "imported_domains_last_observed": 20000000,
+  "format": "domains only, one host per line, txt.gz",
+  "gzip_bytes": 167646729,
+  "active_workers": 8,
+  "last_observed_60_second_terminal_rate": null,
+  "last_observed_60_second_http_rate": null,
+  "throughput_target_verified": false,
+  "acquisition_unit": "internet-map-commoncrawl-20m-resume-v7 (intentionally stopped after ingestion completed)",
+  "changes": [
+    "Importer metadata lock compatible with producer foreign keys",
+    "Membership resolution uses indexed batch lookups instead of full catalog join",
+    "Export oneshot start limit disabled for continuous 1-second timer",
+    "Heartbeat renews only leases with <60 seconds remaining; locked uploader tasks are acknowledged without waiting"
+  ],
+  "validation": "25 backend/cache/integration tests, 4 durable CNC adapter tests, and 3 manager tests passed. Five concurrent live metrics requests shared one consistent queue snapshot (first uncached response ~12 seconds under load).",
+  "output": "/opt/cnc/merged/wordpress.txt",
+  "notes": "Goal incomplete: last verified unique host count 456694. Latest server state cannot be verified while access is locked. Do not claim scan stopped or restart/migrate servers based only on SSH timeouts. Final audited 500000-domain export has not run.",
+  "postgres_profile": {
+    "shared_buffers": "1GB",
+    "max_wal_size": "8GB",
+    "checkpoint_timeout": "15min",
+    "wal_compression": "lz4",
+    "work_mem": "8MB",
+    "fsync": "on",
+    "synchronous_commit": "on"
+  },
+  "quick_benchmark": {
+    "report_id": "afd0b17e-d5da-49e1-8a8a-436dbbb4b515",
+    "state": "measured_target_not_verified",
+    "terminal_per_second_by_ceiling": {
+      "256": 1441.9817330667693,
+      "512": 1734.3656037687779,
+      "1024": 1834.9789316138435,
+      "2048": 1792.8714922566487
+    },
+    "measurement_seconds_per_stage": 45,
+    "long_duration_confirmation_passed": false
+  },
+  "resource_note": "Other workloads on shared workers caused low available RAM and adaptive backoff. No unrelated process was modified.",
+  "v9_rollout": {
+    "sha256": "35ce7e7faa2422067f6b221a2c1ce66d97fc892cb23c8742d0c6befb410ffc7b",
+    "verified_workers": [
+      "get-cnc-do-worker-1",
+      "get-cnc-do-worker-3",
+      "get-cnc-do-worker-6",
+      "get-cnc-do-worker-8"
+    ],
+    "current_deployment": "e2a7160d-1af6-4203-a05d-205b51534aa5",
+    "pending_native_jobs": {
+      "get-cnc-do-worker-2": "job_1796256058_31",
+      "get-cnc-do-worker-5": "job_1796256062_33"
+    },
+    "note": "Pending native install and verification IDs are persisted in get_deployment_targets.report; poll those IDs, do not resubmit installation.",
+    "remaining_deployment": "264053b7-b5fd-4ab5-bb9f-2f4a97b4226f"
+  },
+  "dataset_state": "ready",
+  "observer_benchmark": {
+    "report_id": "7242ef6f-5c04-433f-9fec-01e33d12e710",
+    "state": "failed",
+    "reason": "CNC worker PID changed during a measurement stage",
+    "retry_loop_stopped": true
+  },
+  "external_blocker": {
+    "observed_at": "2026-12-03T01:01:18.006643+00:00",
+    "provider": "DigitalOcean",
+    "account_status": "locked",
+    "droplets_api_status": 422,
+    "controller_public_ip": "152.42.232.10",
+    "ssh_status": "connection timed out",
+    "provider_message": "Account lock; contact provider support through control panel. Account endpoint cites lack of payment or improper platform use.",
+    "required_next_step": "Account access must be restored by the account owner/provider. Revalidate API and existing controller before resuming.",
+    "consecutive_goal_turns": 3,
+    "rechecked_at": "2026-12-03T12:46:57.725507+00:00"
+  },
+  "export_ready": {
+    "script": "infra/export-verified-wordpress.py",
+    "target": 500000,
+    "production_export_completed": false,
+    "validation": "PostgreSQL fixture verified scope, strong evidence, uniqueness, exact target gate and preservation of previous output on insufficient results; full 26-test suite passed before last controller rollout."
+  },
+  "control_pool": {
+    "default_on_this_controller": 8,
+    "deployment_verified": true,
+    "last_observed_spools": "0..2357 after 30k..43k backlog",
+    "rate_observation": "147891 unique terminal commits in ~60.62 seconds; not a 5k/s confirmation benchmark"
+  },
+  "goal_status": "blocked",
+  "crtsh_preparation": {
+    "prepared_at": "2026-12-03T12:45:13.867707+00:00",
+    "state": "implemented_and_locally_validated",
+    "production_deployed": false,
+    "api": "POST /api/v2/datasets/crtsh",
+    "uses_existing_catalog": true,
+    "new_only_default": true,
+    "tests": {
+      "crtsh": 10,
+      "existing_backend": 26,
+      "manager": 3,
+      "next_build": "passed"
+    },
+    "live_query": {
+      "seed": "example.com",
+      "certificate_records": 85,
+      "unique_in_scope_names": 7
+    },
+    "docs": "docs/crtsh-datasets.md"
+  }
+}

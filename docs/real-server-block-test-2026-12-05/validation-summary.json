@@ -1,0 +1,33 @@
+{
+  "environment": "existing controller plus separate worker server",
+  "target": "owned worker loopback TLS fixture",
+  "dns_included": false,
+  "production_services_replaced": false,
+  "production_scan_runs_created": 0,
+  "backend_tests": 35,
+  "go_tests": "passed",
+  "go_vet": "passed",
+  "production_go_build": "passed",
+  "test_controller_stopped": true,
+  "block_source_sha256": "0a7b55fc1a953712fc4a03fc8c0e03aebc5fd58d28f109daa6590da00523f418",
+  "controller_block_source_sha256": "1c19812273aa3ab790843e1fe3a4759288e23b56e733413603ddb673991e2d7c",
+  "production_go_binary_sha256": "f1a05c31da6f75d2712939839181129dcb642fe99d056eaa186f805340c742ba",
+  "runs": {
+    "blocks": {
+      "run_id": "c78673b1-c2f9-4090-a673-86b7590f3804",
+      "requests": 60000,
+      "seconds": 163.081143543,
+      "requests_per_second": 367.9,
+      "unique_results": 60000,
+      "claim_calls": 12
+    },
+    "tasks": {
+      "run_id": "0e7287b7-103c-4502-b03f-13d8e3285aca",
+      "requests": 60000,
+      "seconds": 156.536568457,
+      "requests_per_second": 383.3,
+      "unique_results": 60000,
+      "claim_calls": 216
+    }
+  }
+}

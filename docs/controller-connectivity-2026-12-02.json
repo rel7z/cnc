@@ -1,0 +1,21 @@
+{
+  "checked_at_utc": "2026-12-02T09:30:57.196981+00:00",
+  "provider": "DigitalOcean",
+  "provider_api_http_status": 422,
+  "account_locked": true,
+  "provider_message": "There is currently a lock on the account, please log in to the control panel and contact support.",
+  "ssh_checks": {
+    "cnc-do-controller": "timeout",
+    "cnc-do-worker-1": "TCP/22 unreachable",
+    "cnc-do-worker-2": "TCP/22 unreachable",
+    "cnc-do-worker-3": "TCP/22 unreachable"
+  },
+  "live_instance_status_verified": false,
+  "cached_inventory_must_not_be_treated_as_live": true,
+  "required_external_action": "Account owner must resolve the DigitalOcean account lock via control panel/support; then recheck connectivity before resuming.",
+  "throughput_target_verified": false,
+  "pending_local_changes": [
+    "infra/build-benchmark-corpus.py: new sample provenance checks and remainder selection",
+    "infra/run-production-benchmark.py: per-dataset reservations with legacy migration and confirmation guard"
+  ]
+}

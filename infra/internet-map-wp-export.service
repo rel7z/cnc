@@ -1,0 +1,8 @@
+[Unit]
+Description=Publish new verified WordPress results to Drive inbox
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/internet-map
+ExecStart=/usr/bin/python3 /opt/internet-map/wp_export.py --database /opt/internet-map/data/catalog.db --state /opt/internet-map/data/wp-export.db --inbox /opt/cnc/merged --discovery /opt/internet-map/data/discovery/generator-state.db
+UMask=0077
+Nice=10

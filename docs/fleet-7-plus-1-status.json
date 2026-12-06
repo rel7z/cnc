@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-05",
+  "requested_controller_count": 1,
+  "requested_worker_count": 7,
+  "resources_created_for_request": 0,
+  "provider_requests_with_new_credentials": 0,
+  "status": "blocked_awaiting_profile_answer",
+  "required_input": "Clean InternetMap or dataset-collector-only profile",
+  "reason": "Previous fleet included a wp-bruter workload; new provisioning must not implicitly restore it",
+  "consecutive_goal_turns_waiting": 3,
+  "local_runtime_started": false,
+  "bulk_collection_started": false,
+  "specification": "docs/internet-map-fleet-7-plus-1.md"
+}

@@ -1,0 +1,8 @@
+[Unit]
+Description=Publish newly verified WordPress results every five seconds
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=5
+Persistent=true
+[Install]
+WantedBy=timers.target

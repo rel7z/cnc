@@ -1,0 +1,28 @@
+{
+  "controller_transport": "real REST API between servers",
+  "dns_included": false,
+  "fetched": 60000,
+  "fixture_requests": 60000,
+  "http_responses": 60000,
+  "mode": "blocks",
+  "rpc": {
+    "blocks-claim": {
+      "calls": 12,
+      "total_ms": 846.181717
+    },
+    "blocks-complete": {
+      "calls": 2,
+      "total_ms": 275.961562
+    },
+    "blocks-heartbeat": {
+      "calls": 42,
+      "total_ms": 3208.85023
+    },
+    "blocks-submit": {
+      "calls": 293,
+      "total_ms": 78171.408688
+    }
+  },
+  "seconds_from_first_http": 163.081143543,
+  "target": "explicit worker loopback TLS endpoint"
+}

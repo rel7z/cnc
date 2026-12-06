@@ -22,9 +22,55 @@ from urllib.parse import parse_qs, urlsplit
 from coordination import service as discovery_service
 from main import DEFAULT_DATABASE, normalize
 from intel import init_intel_tables, search_intel, fetch_and_index_url, get_signatures_summary, format_http_banner
+from gdrive_lake import (
+    init_lake_tables,
+    load_cloud_config,
+    save_cloud_config,
+    save_runtime_drive_credentials,
+    get_drive_lake_status,
+    offload_local_payloads,
+    fetch_record_from_drive,
+    sync_index_to_drive,
+    restore_index_from_drive,
+)
+from cnc_orchestrator import (
+    get_orchestrator_overview,
+    save_cnc_runtime_config,
+    execute_cnc_action,
+)
 
 _stats_cache = {}
 _cluster_worker_procs = []
+_auto_offload_lock = threading.Lock()
+
+
+def _maybe_auto_offload(database: Path):
+    """Non-blocking background offload when local pending HTML reaches spill cap."""
+    try:
+        cfg = load_cloud_config(database)
+        if cfg.get("storage_mode") != "drive_lake" or not cfg.get("auto_offload", True):
+            return
+        cap_bytes = int(cfg.get("local_spill_cap_mb", 128)) * 1024 * 1024
+        with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0) as db_ro:
+            row = db_ro.execute("SELECT coalesce(sum(length(coalesce(html,''))), 0) FROM page_contents").fetchone()
+            pending_bytes = int(row[0]) if row else 0
+        if pending_bytes < cap_bytes:
+            return
+    except Exception:
+        return
+
+    if not _auto_offload_lock.acquire(blocking=False):
+        return
+
+    def _run():
+        try:
+            offload_local_payloads(database, batch_limit=5000, evict_local=True)
+        except Exception:
+            pass
+        finally:
+            _auto_offload_lock.release()
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def table_exists(db, table_name: str) -> bool:
@@ -1072,6 +1118,14 @@ def handler(database, key):
                     elif parsed.path in ("/api/v1/datasets", "/api/v1/datasets/status", "/api/v1/dataset-status"):
                         result = get_datasets_telemetry(database)
 
+                    elif parsed.path in ("/api/v1/storage/drive/status", "/api/v1/storage-drive-status"):
+                        query_remote = query.get("remote", ["1"])[0] != "0"
+                        result = get_drive_lake_status(database, query_remote=query_remote)
+
+                    elif parsed.path in ("/api/v1/cnc/overview", "/api/v1/cnc-overview"):
+                        query_live = query.get("live", ["1"])[0] != "0"
+                        result = get_orchestrator_overview(database, query_live=query_live)
+
                     elif parsed.path in ("/api/v1/export", "/api/v1/download", "/api/v1/export.txt", "/api/v1/download.txt"):
                         fmt = query.get("format", ["txt" if parsed.path in ("/api/v1/download", "/api/v1/export.txt", "/api/v1/download.txt") else "json"])[0].lower()
                         field = query.get("field", ["url"])[0].lower()
@@ -1223,13 +1277,33 @@ def handler(database, key):
 
                     elif parsed.path == "/api/v1/intel/source":
                         _, target_url = normalize(query.get("url", [""])[0])
-                        row = db.execute(
-                            "SELECT url, host, status_code, title, html, signatures_json, scanned_at FROM page_contents WHERE url = ?",
-                            (target_url,),
-                        ).fetchone()
+                        row = db.execute("""
+                            SELECT url, host, status_code, title, html, signatures_json, scanned_at,
+                                   coalesce(storage_tier, 'local') as storage_tier,
+                                   coalesce(drive_file_id, '') as drive_file_id,
+                                   coalesce(shard_name, '') as shard_name,
+                                   coalesce(shard_offset, 0) as shard_offset,
+                                   coalesce(shard_length, 0) as shard_length
+                            FROM page_contents WHERE url = ?
+                        """, (target_url,)).fetchone()
                         if not row:
                             self.reply(404, {"error": "Page source not found in intelligence database"})
                             return
+                        html_val = row["html"] or ""
+                        streamed_from_drive = False
+                        if not html_val and row["storage_tier"] == "drive" and row["drive_file_id"] and row["shard_length"] > 0:
+                            try:
+                                rec = fetch_record_from_drive(
+                                    database,
+                                    row["drive_file_id"],
+                                    row["shard_offset"],
+                                    row["shard_length"],
+                                )
+                                if rec:
+                                    html_val = rec.get("html", "")
+                                    streamed_from_drive = True
+                            except Exception as e:
+                                html_val = f"<!-- Failed to stream payload from Google Drive ({row['drive_file_id']}): {e} -->"
                         result = {
                             "url": row["url"],
                             "host": row["host"],
@@ -1237,8 +1311,12 @@ def handler(database, key):
                             "title": row["title"],
                             "signatures": json.loads(row["signatures_json"]) if row["signatures_json"] else [],
                             "scanned_at": row["scanned_at"],
-                            "html": row["html"],
-                            "line_count": len(row["html"].splitlines()),
+                            "storage_tier": row["storage_tier"],
+                            "drive_file_id": row["drive_file_id"],
+                            "shard_name": row["shard_name"],
+                            "streamed_from_drive": streamed_from_drive,
+                            "html": html_val,
+                            "line_count": len(html_val.splitlines()),
                         }
 
                     elif parsed.path == "/api/v1/intel/stats":
@@ -1296,404 +1374,8 @@ def handler(database, key):
                     self.reply(409, {'error': str(error)})
                 return
 
-            # Old legacy probes without worker identity may finish draining,
-            # but active cluster swarm nodes with worker_id receive fresh work.
-            if (database.parent / 'discovery/cutover.json').exists() and not data.get('worker_id') and parsed.path == '/api/v1/cluster/lease':
-                self.reply(200, {'lease_id': 0, 'urls': [], 'owner': 'internet-map', 'executor': 'cnc', 'legacy_draining': True})
-                return
-
-            if (database.parent / 'discovery/cutover.json').exists():
-                start = parsed.path in ('/api/v1/scanner/start',) or (parsed.path in ('/api/v1/scanner', '/api/v1/scanner/status') and data.get('action') == 'start')
-                stop = parsed.path in ('/api/v1/scanner/stop',) or (parsed.path in ('/api/v1/scanner', '/api/v1/scanner/status') and data.get('action') == 'stop')
-                if start or stop:
-                    try:
-                        result = discovery_service(database).control('resume' if start else 'pause')
-                        self.reply(200, {'success': True, 'owner': 'internet-map', 'executor': 'cnc', 'state': dict(result, running=result['enabled'])})
-                    except ValueError as error:
-                        self.reply(409, {'error': str(error)})
-                    return
-
-            state_path = database.parent / "scanner-state.json"
-
-            if parsed.path in ("/api/v1/scanner/resources", "/api/v1/scanner/resource"):
-                config_path = database.parent / "scanner-config.json"
-                cfg = get_scanner_config(config_path)
-
-                req_concurrency = int(data.get("concurrency", cfg.get("concurrency", 600)))
-                req_concurrency = max(25, min(1000, req_concurrency))
-                req_profile = str(data.get("profile", ""))
-                if not req_profile:
-                    if req_concurrency <= 150:
-                        req_profile = "eco"
-                    elif req_concurrency <= 400:
-                        req_profile = "balanced"
-                    elif req_concurrency <= 750:
-                        req_profile = "high"
-                    else:
-                        req_profile = "turbo"
-
-                cfg["concurrency"] = req_concurrency
-                cfg["profile"] = req_profile
-                save_scanner_config(config_path, cfg)
-
-                try:
-                    subprocess.run(["systemctl", "restart", "internet-map-crawler"], timeout=5)
-                except Exception:
-                    pass
-
-                _stats_cache.clear()
-                self.reply(200, {"success": True, "config": cfg, "message": "Resource profile updated & applied"})
-                return
-
-            if parsed.path in ("/api/v1/scanner/start", "/api/v1/scanner", "/api/v1/scanner/status") and (
-                parsed.path == "/api/v1/scanner/start" or data.get("action") == "start"
-            ):
-                curr = get_scanner_state(state_path)
-                if curr.get("running"):
-                    self.reply(200, {"success": True, "already_running": True, "state": curr})
-                    return
-
-                concurrency = int(data.get("concurrency", 0))
-                if concurrency > 0:
-                    config_path = database.parent / "scanner-config.json"
-                    cfg = get_scanner_config(config_path)
-                    cfg["concurrency"] = concurrency
-                    save_scanner_config(config_path, cfg)
-
-                started_via_systemd = False
-                try:
-                    res = subprocess.run(["systemctl", "start", "internet-map-crawler"], timeout=5, capture_output=True)
-                    if res.returncode == 0:
-                        started_via_systemd = True
-                except Exception:
-                    pass
-
-                if not started_via_systemd:
-                    limit = int(data.get("limit", 0))
-                    scanner_script = Path(__file__).resolve().parent / "scanner.py"
-                    cmd = [
-                        sys.executable,
-                        str(scanner_script),
-                        "--database",
-                        str(database),
-                    ]
-                    if concurrency > 0:
-                        cmd.extend(["--concurrency", str(concurrency)])
-                    if limit > 0:
-                        cmd.extend(["--limit", str(limit)])
-
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
-                    curr["pid"] = proc.pid
-
-                time.sleep(0.5)
-                new_state = get_scanner_state(state_path)
-                new_state["running"] = True
-                update_scanner_state(state_path, new_state)
-                _stats_cache.clear()
-                self.reply(200, {"success": True, "message": "Scanner started", "state": new_state})
-                return
-
-            if parsed.path in ("/api/v1/scanner/stop", "/api/v1/scanner", "/api/v1/scanner/status") and (
-                parsed.path == "/api/v1/scanner/stop" or data.get("action") == "stop"
-            ):
-                # 1. Stop systemd service cleanly so it does NOT restart automatically
-                try:
-                    subprocess.run(["systemctl", "stop", "internet-map-crawler"], timeout=5, capture_output=True)
-                except Exception:
-                    pass
-
-                # 2. Terminate any direct process if running
-                curr = get_scanner_state(state_path)
-                pid = curr.get("pid")
-                if pid:
-                    try:
-                        os.kill(pid, signal.SIGTERM)
-                    except OSError:
-                        pass
-
-                curr["running"] = False
-                curr["speed"] = 0.0
-                update_scanner_state(state_path, curr)
-                _stats_cache.clear()
-                self.reply(200, {"success": True, "message": "Scanner stopped successfully"})
-                return
-
-            if parsed.path == "/api/v1/cluster/start":
-                def start_node(ip):
-                    try:
-                        res = subprocess.run(
-                            ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=2", f"root@{ip}", "systemctl start internet-map-worker"],
-                            capture_output=True, text=True, timeout=5
-                        )
-                        return ip, (res.returncode == 0)
-                    except Exception:
-                        return ip, False
-
-                worker_ips = [f"10.104.0.{i}" for i in range(3, 11)]
-                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-                    res_map = dict(ex.map(start_node, worker_ips))
-
-                # Local fallback if remote droplets are unreachable
-                if not any(res_map.values()):
-                    _cluster_worker_procs = [p for p in _cluster_worker_procs if p.poll() is None]
-                    if not _cluster_worker_procs:
-                        worker_script = Path(__file__).with_name("cluster_worker.py")
-                        port = self.server.server_port if hasattr(self, 'server') and hasattr(self.server, 'server_port') else 3500
-                        for i in range(1, 9):
-                            w_id = f"cnc-do-worker-{i}"
-                            cmd = [
-                                sys.executable,
-                                str(worker_script),
-                                "--master", f"http://127.0.0.1:{port}",
-                                "--worker-id", w_id,
-                                "--concurrency", "50",
-                                "--batch-size", "200",
-                                "--key", key,
-                            ]
-                            try:
-                                worker_env = dict(os.environ)
-                                worker_env["INTERNET_MAP_API_KEY"] = key
-                                proc = subprocess.Popen(cmd, env=worker_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                                _cluster_worker_procs.append(proc)
-                                res_map[f"10.104.0.{i+2}"] = True
-                            except Exception:
-                                pass
-
-                with sqlite3.connect(database, timeout=30.0) as db_rw:
-                    db_rw.execute("PRAGMA busy_timeout = 30000")
-                    init_cluster_tables(db_rw)
-                    now_iso = datetime.now(timezone.utc).isoformat()
-                    db_rw.execute("UPDATE cluster_nodes SET status = 'active', last_heartbeat = ?", (now_iso,))
-
-                self.reply(200, {"success": True, "results": res_map})
-                return
-
-            if parsed.path == "/api/v1/cluster/stop":
-                def stop_node(ip):
-                    try:
-                        res = subprocess.run(
-                            ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=2", f"root@{ip}", "systemctl stop internet-map-worker"],
-                            capture_output=True, text=True, timeout=5
-                        )
-                        return ip, (res.returncode == 0)
-                    except Exception:
-                        return ip, False
-
-                worker_ips = [f"10.104.0.{i}" for i in range(3, 11)]
-                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-                    res_map = dict(ex.map(stop_node, worker_ips))
-
-                for p in _cluster_worker_procs:
-                    try:
-                        p.terminate()
-                    except Exception:
-                        pass
-                for p in _cluster_worker_procs:
-                    try:
-                        p.wait(timeout=1)
-                    except Exception:
-                        try:
-                            p.kill()
-                            p.wait(timeout=0.5)
-                        except Exception:
-                            pass
-                _cluster_worker_procs = []
-                try:
-                    subprocess.run(["pkill", "-f", "cluster_worker.py"], capture_output=True, timeout=3)
-                except Exception:
-                    pass
-
-                with sqlite3.connect(database, timeout=30.0) as db_rw:
-                    db_rw.execute("PRAGMA busy_timeout = 30000")
-                    init_cluster_tables(db_rw)
-                    db_rw.execute("UPDATE cluster_nodes SET status = 'stopped', speed = 0.0")
-
-                self.reply(200, {"success": True, "results": res_map})
-                return
-
-            if parsed.path == "/api/v1/cluster/lease":
-                worker_id = str(data.get("worker_id", "worker-unknown"))
-                capacity = int(data.get("capacity", 2000))
-                capacity = max(50, min(10000, capacity))
-                now = datetime.now(timezone.utc)
-                now_iso = now.isoformat()
-                expires_iso = datetime.fromtimestamp(now.timestamp() + 300, timezone.utc).isoformat()
-
-                with sqlite3.connect(database, timeout=30.0) as db_rw:
-                    db_rw.execute("PRAGMA busy_timeout = 30000")
-                    init_cluster_tables(db_rw)
-
-                    expired_row = db_rw.execute("""
-                        SELECT lease_id, start_url, end_url, batch_size FROM cluster_leases
-                        WHERE status = 'leased' AND expires_at < ?
-                        LIMIT 1
-                    """, (now_iso,)).fetchone()
-
-                    if expired_row:
-                        old_id, s_url, e_url, b_size = expired_row
-                        rows = db_rw.execute(
-                            "SELECT url FROM sites WHERE url >= ? AND url <= ? ORDER BY url LIMIT ?",
-                            (s_url, e_url, b_size),
-                        ).fetchall()
-                        urls = [r[0] for r in rows]
-                        db_rw.execute("""
-                            UPDATE cluster_leases
-                            SET worker_id = ?, leased_at = ?, expires_at = ?, status = 'leased'
-                            WHERE lease_id = ?
-                        """, (worker_id, now_iso, expires_iso, old_id))
-                        lease_id = old_id
-                    else:
-                        last_cur_row = db_rw.execute("""
-                            SELECT max(c) FROM (
-                                SELECT coalesce(max(end_url), '') AS c FROM cluster_leases
-                                UNION ALL
-                                SELECT coalesce(max(url), '') AS c FROM scan_progress
-                            )
-                        """).fetchone()
-                        last_cursor = last_cur_row[0] if last_cur_row and last_cur_row[0] else ""
-
-                        rows = db_rw.execute(
-                            "SELECT url FROM sites WHERE url > ? ORDER BY url LIMIT ?",
-                            (last_cursor, capacity),
-                        ).fetchall()
-                        if not rows:
-                            rows = db_rw.execute("SELECT url FROM sites ORDER BY url LIMIT ?", (capacity,)).fetchall()
-
-                        urls = [r[0] for r in rows]
-                        if urls:
-                            start_u = urls[0]
-                            end_u = urls[-1]
-                            cur = db_rw.execute("""
-                                INSERT INTO cluster_leases(worker_id, start_url, end_url, batch_size, leased_at, expires_at, status)
-                                VALUES (?, ?, ?, ?, ?, ?, 'leased')
-                            """, (worker_id, start_u, end_u, len(urls), now_iso, expires_iso))
-                            lease_id = cur.lastrowid
-                        else:
-                            lease_id = 0
-
-                    db_rw.execute("""
-                        INSERT INTO cluster_nodes(node_id, status, last_heartbeat)
-                        VALUES (?, 'active', ?)
-                        ON CONFLICT(node_id) DO UPDATE SET status = 'active', last_heartbeat = excluded.last_heartbeat
-                    """, (worker_id, now_iso))
-
-                self.reply(200, {"lease_id": lease_id, "urls": urls})
-                return
-
-            if parsed.path == "/api/v1/cluster/submit":
-                lease_id = int(data.get("lease_id", 0))
-                worker_id = str(data.get("worker_id", "worker-unknown"))
-                speed = float(data.get("speed", 0.0))
-                results = data.get("results", [])
-
-                now_iso = datetime.now(timezone.utc).isoformat()
-                now_import = f"cluster-worker-{worker_id}"
-
-                with sqlite3.connect(database, timeout=30.0) as db_rw:
-                    db_rw.execute("PRAGMA busy_timeout = 30000")
-                    init_cluster_tables(db_rw)
-
-                    imp_row = db_rw.execute(
-                        "SELECT id FROM imports WHERE source = ? ORDER BY id DESC LIMIT 1",
-                        (now_import,),
-                    ).fetchone()
-                    if imp_row:
-                        import_id = imp_row[0]
-                    else:
-                        import_id = db_rw.execute(
-                            "INSERT INTO imports(source, imported_at) VALUES (?, ?)",
-                            (now_import, now_iso),
-                        ).lastrowid
-
-                    progress_batch = []
-                    obs_batch = []
-                    intel_batch = []
-                    wp_count = 0
-
-                    for r in results:
-                        u = r.get("url", "")
-                        if not u:
-                            continue
-                        sc = int(r.get("status_code", 0))
-                        has_wp = int(r.get("has_wp", 0))
-                        ev = r.get("evidence", [])
-                        if has_wp:
-                            wp_count += 1
-                            obs_batch.append((import_id, u, json.dumps(ev)))
-                        progress_batch.append((u, sc, has_wp, json.dumps(ev), now_iso))
-
-                        if sc > 0:
-                            title = r.get("title", "")
-                            server = r.get("server", "")
-                            sigs = r.get("signatures", [])
-                            banner = r.get("banner", "")
-                            hdrs = r.get("headers", {})
-                            clen = int(r.get("content_length", 0))
-                            html_snip = r.get("html", "")
-                            try:
-                                h_host, _ = normalize(u)
-                            except Exception:
-                                h_host = urlsplit(u).netloc
-                            port = 443 if u.startswith("https") else 80
-                            intel_batch.append((
-                                u, h_host, sc, title, html_snip,
-                                json.dumps(hdrs), json.dumps(sigs), clen,
-                                server, banner, "", "", port, now_iso
-                            ))
-
-                    if progress_batch:
-                        db_rw.executemany("""
-                            INSERT OR REPLACE INTO scan_progress(url, status_code, has_wordpress, evidence, scanned_at)
-                            VALUES (?, ?, ?, ?, ?)
-                        """, progress_batch)
-
-                    if obs_batch:
-                        db_rw.executemany("""
-                            INSERT OR REPLACE INTO observations(import_id, url, evidence)
-                            VALUES (?, ?, ?)
-                        """, obs_batch)
-
-                    if intel_batch:
-                        init_intel_tables(db_rw)
-                        db_rw.executemany("""
-                            INSERT INTO page_contents(
-                                url, host, status_code, title, html, headers_json, signatures_json,
-                                content_length, server, banner, icon_hash, ip_address, port, scanned_at
-                            )
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(url) DO UPDATE SET
-                                status_code = excluded.status_code,
-                                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE page_contents.title END,
-                                html = CASE WHEN excluded.html != '' THEN excluded.html ELSE page_contents.html END,
-                                headers_json = excluded.headers_json,
-                                signatures_json = excluded.signatures_json,
-                                content_length = excluded.content_length,
-                                server = CASE WHEN excluded.server != '' THEN excluded.server ELSE page_contents.server END,
-                                banner = CASE WHEN excluded.banner != '' THEN excluded.banner ELSE page_contents.banner END,
-                                scanned_at = excluded.scanned_at
-                        """, intel_batch)
-
-                    if lease_id > 0:
-                        db_rw.execute("UPDATE cluster_leases SET status = 'completed' WHERE lease_id = ?", (lease_id,))
-
-                    db_rw.execute("""
-                        INSERT INTO cluster_nodes(node_id, status, speed, scanned_count, wp_count, last_heartbeat)
-                        VALUES (?, 'active', ?, ?, ?, ?)
-                        ON CONFLICT(node_id) DO UPDATE SET
-                            status = 'active',
-                            speed = excluded.speed,
-                            scanned_count = cluster_nodes.scanned_count + excluded.scanned_count,
-                            wp_count = cluster_nodes.wp_count + excluded.wp_count,
-                            last_heartbeat = excluded.last_heartbeat
-                    """, (worker_id, speed, len(progress_batch), wp_count, now_iso))
-
-                _stats_cache.clear()
-                self.reply(200, {"success": True, "committed": len(progress_batch), "wp_found": wp_count})
+            if parsed.path.startswith('/api/v1/scanner') or parsed.path.startswith('/api/v1/cluster/'):
+                self.reply(410, {"error": "Python scanner removed; use the Go WordPress engine at /api/v2/runs"})
                 return
 
             if parsed.path == "/api/v1/intel/scan":
@@ -1846,6 +1528,72 @@ def handler(database, key):
                     self.reply(500, {"error": str(e)})
                 return
 
+            if parsed.path in ("/api/v1/storage/drive/config", "/api/v1/storage-drive-config"):
+                try:
+                    save_cloud_config(database, data)
+                    cid = str(data.get("client_id", "")).strip()
+                    csec = str(data.get("client_secret", "")).strip()
+                    rtok = str(data.get("refresh_token", "")).strip()
+                    pfid = str(data.get("parent_folder_id", "")).strip()
+                    if cid and csec and rtok:
+                        save_runtime_drive_credentials(database, cid, csec, rtok, pfid)
+                    self.reply(200, get_drive_lake_status(database, query_remote=True))
+                except Exception as e:
+                    self.reply(400, {"error": str(e)})
+                return
+
+            if parsed.path in ("/api/v1/storage/drive/offload", "/api/v1/storage-drive-offload"):
+                try:
+                    limit = int(data.get("limit", 5000))
+                    evict = bool(data.get("evict_local", True))
+                    res = offload_local_payloads(database, batch_limit=limit, evict_local=evict)
+                    status_code = 200 if res.get("success") else 400
+                    self.reply(status_code, res)
+                except Exception as e:
+                    self.reply(500, {"error": str(e)})
+                return
+
+            if parsed.path in ("/api/v1/storage/drive/sync-index", "/api/v1/storage-drive-sync-index"):
+                try:
+                    res = sync_index_to_drive(database)
+                    status_code = 200 if res.get("success") else 400
+                    self.reply(status_code, res)
+                except Exception as e:
+                    self.reply(500, {"error": str(e)})
+                return
+
+            if parsed.path in ("/api/v1/storage/drive/restore-index", "/api/v1/storage-drive-restore-index"):
+                try:
+                    dest_str = str(data.get("destination", "")).strip()
+                    dest = Path(dest_str) if dest_str else (database.parent / "catalog-restored.db")
+                    if not dest_str and data.get("overwrite_active") is True:
+                        dest = database
+                    res = restore_index_from_drive(dest, parent_folder_id=str(data.get("parent_folder_id", "")))
+                    status_code = 200 if res.get("success") else 400
+                    self.reply(status_code, res)
+                except Exception as e:
+                    self.reply(500, {"error": str(e)})
+                return
+
+            if parsed.path in ("/api/v1/cnc/config", "/api/v1/cnc-config"):
+                try:
+                    save_cnc_runtime_config(database, data)
+                    self.reply(200, get_orchestrator_overview(database, query_live=True))
+                except Exception as e:
+                    self.reply(400, {"error": str(e)})
+                return
+
+            if parsed.path in ("/api/v1/cnc/action", "/api/v1/cnc-action"):
+                try:
+                    action_name = str(data.get("action", "")).strip()
+                    res = execute_cnc_action(database, action_name, data)
+                    self.reply(200, res)
+                except ValueError as e:
+                    self.reply(400, {"error": str(e)})
+                except Exception as e:
+                    self.reply(502, {"error": str(e)})
+                return
+
             self.reply(404, {"error": "Endpoint not found"})
 
     return Handler
@@ -1863,7 +1611,7 @@ def main():
 
     # Initialize tables
     db_init = sqlite3.connect(args.database)
-    init_intel_tables(db_init)
+    init_lake_tables(db_init)
     db_init.close()
 
     server = ThreadingHTTPServer((args.host, args.port), handler(args.database, key))

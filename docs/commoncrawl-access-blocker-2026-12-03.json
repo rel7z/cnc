@@ -1,0 +1,12 @@
+{
+  "observed_at": "2026-12-03T01:01:18.006643+00:00",
+  "provider": "DigitalOcean",
+  "account_status": "locked",
+  "droplets_api_status": 422,
+  "controller_public_ip": "152.42.232.10",
+  "ssh_status": "connection timed out",
+  "provider_message": "Account lock; contact provider support through control panel. Account endpoint cites lack of payment or improper platform use.",
+  "required_next_step": "Account access must be restored by the account owner/provider. Revalidate API and existing controller before resuming.",
+  "consecutive_goal_turns": 3,
+  "rechecked_at": "2026-12-03T12:46:57.725507+00:00"
+}

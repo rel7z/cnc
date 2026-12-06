@@ -1,5 +1,39 @@
 # Internet Map
 
+## Prepared GET and plugin-search changes
+
+The general Go GET transport feeds response analyzers; WordPress and plugin
+observations share the same bounded homepage response. The Plugins UI supports
+selecting 1–1,000 catalog plugins before explicitly starting a search over the
+WordPress all-time dataset. Dataset synchronization alone does not start scans.
+
+These changes are prepared source, not confirmation of a production rollout.
+The complete all-time WordPress S3 backup has not yet been created or verified.
+See [plugin search](docs/wordpress-plugin-search.md),
+[general analyzers](docs/general-get-analyzers.md), and
+[snapshot export](docs/wordpress-snapshot-ui.md).
+
+## Current scanning architecture
+
+Dataset TXT/CSV/Common Crawl → S3 source + normalized domains → PostgreSQL run/leases
+→ permanent Go agents → bounded homepage GET + streaming WordPress evidence
+→ bbolt result spool → batched PostgreSQL results → dashboard/filter/CSV export.
+
+Eight workers run `go-wordpress-v1`. The WordPress detector is inside the Go fetch
+loop; no Python scanner or per-batch process is used. Python remains the control
+plane and ingestion runtime. HTML response bodies are discarded after analysis.
+
+The old Python crawler, continuous scanner and cluster worker implementations were
+removed. Legacy scanner/cluster mutation endpoints return HTTP 410. Existing data
+and historical reports remain available.
+
+Deployment and semantics: [GET/WordPress engine](docs/get-engine-v2.md).
+Validation: [production pipeline](docs/go-wordpress-production-2026-12-01.json) and
+[eight-worker Go benchmark](docs/go-wordpress-cluster-2026-12-01.json). The bounded
+253-host benchmark is not a sustained capacity measurement.
+
+## Legacy catalog reference
+
 Internet Map is a high-performance web catalog and PublicWWW-style HTML source code intelligence engine for **12.25 million .org domains**, storing dataset URLs, HTML source code, forensic evidence, and technology signatures in a local SQLite catalog.
 
 Python 3.10 or later and Node.js 20.9 or later are required. Runtime data is excluded from Git.
@@ -51,7 +85,7 @@ Open http://127.0.0.1:3501. When running with `make dev` (or `python3 run.py --d
 - `make dev`: Launch Next.js dev server with Turbopack & Python catalog API
 - `make start`: Launch production-optimized build server & API
 - `make build`: Build Next.js production frontend assets
-- `make test`: Run complete pytest suite (`test_api`, `test_catalog`, `test_intel`, `test_scanner`, `test_cli`)
+- `make test`: Run complete pytest suite (`test_api`, `test_catalog`, `test_intel`, `test_cli`; Go tests run with `cd get_engine && go test -race ./...`)
 - `make seed`: Seed development catalog with realistic domains & PublicWWW intelligence
 - `make clean`: Clean temporary caches and build artifacts
 
@@ -232,3 +266,23 @@ Production verification (2026-11-22): authenticated bidirectional coordination a
 Keep the private recovery key in CNC Manager's application-support directory and on the controller outside the archive. Never commit it or upload it with the data. The CNC release's trusted recovery helper authenticates the archive before restoring to a missing directory, checks all file hashes and SQLite integrity, and keeps discovery paused. Existing installations are preserved.
 
 The dashboard starts backup and local-integrity checks in the background and polls their status. Its upload indicator uses the configured uploader state and exact filename/checksum; it is an upload acknowledgement, not a fresh cloud read. `verify_drive_snapshot.py /opt/internet-map/data/backup-status.json <new-directory>` verifies the cloud copy by actually downloading it, with no local-copy shortcut or fallback recovery key. Never verify by overwriting a live database.
+
+## Optional S3 dataset storage
+
+Install `requirements-storage.txt`. The dataset storage adapter defaults to bucket
+`remotionlambda-datasets-web` in `us-east-2`. Credentials come from the standard AWS
+credential provider chain or the `REMOTION_AWS_ACCESS_KEY_ID` and
+`REMOTION_AWS_SECRET_ACCESS_KEY` process environment variables. Never commit credentials.
+
+```bash
+python3 s3_datasets.py upload /path/to/registered-domains.txt /path/to/org.txt.gz
+python3 s3_datasets.py restore /path/to/upload-receipt.json /path/to/restored-domains.txt
+```
+
+Objects use `internet-map/datasets/<sha256>/<filename>`, multipart upload, encryption,
+and a read-back-verified manifest. Save the JSON upload receipt for restoration.
+Restore verifies the complete SHA-256 before publishing the destination. Keep a local
+copy until restoration of the S3 copy has been verified. Upload immutable dataset
+files; use the existing consistent snapshot workflow for SQLite databases, not a live
+`.db`/WAL file. This is an additional dataset storage option; it does not change the
+WordPress export destination.

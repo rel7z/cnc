@@ -1,0 +1,280 @@
+{
+  "scope": "Deployed Go WordPress binary, synchronized eight-worker standalone benchmark; no central persistence in this timing",
+  "workers": 8,
+  "unique_targets": 253,
+  "concurrency_per_worker": 32,
+  "corpus_sha256": "03db06c61d715dd0b78666db97125797054651e110517f8b5049454416dcb107",
+  "cluster_wall_seconds": 2.1161834580125287,
+  "completed_hosts_per_second": 119.55485193973297,
+  "http_responses": 13,
+  "http_responses_per_second": 6.1431346846503105,
+  "outcomes": {
+    "dns_temporary": 13,
+    "http_response": 12,
+    "nxdomain": 227,
+    "transport": 1
+  },
+  "cms_counts": {
+    "no_evidence": 9,
+    "unknown": 241,
+    "probable": 1,
+    "verified": 2
+  },
+  "worker_results": [
+    {
+      "worker": "cnc-do-worker-1",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 2.10600395797519,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "no_evidence": 1,
+          "unknown": 31
+        },
+        "completed": 32,
+        "completed_per_second": 15.941066467090623,
+        "elapsed_seconds": 2.007393926,
+        "findings": [],
+        "http_responses": 1,
+        "http_responses_per_second": 0.498158327096582,
+        "outcomes": {
+          "dns_temporary": 4,
+          "http_response": 1,
+          "nxdomain": 27
+        },
+        "p95_total_ms": 2001.163,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    },
+    {
+      "worker": "cnc-do-worker-2",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 2.103661542001646,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "unknown": 32
+        },
+        "completed": 32,
+        "completed_per_second": 15.93336406636942,
+        "elapsed_seconds": 2.008364327,
+        "findings": [],
+        "http_responses": 0,
+        "http_responses_per_second": 0,
+        "outcomes": {
+          "dns_temporary": 1,
+          "nxdomain": 31
+        },
+        "p95_total_ms": 10.192,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    },
+    {
+      "worker": "cnc-do-worker-3",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 2.098805750021711,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "no_evidence": 2,
+          "unknown": 30
+        },
+        "completed": 32,
+        "completed_per_second": 15.961357871819484,
+        "elapsed_seconds": 2.00484196,
+        "findings": [],
+        "http_responses": 3,
+        "http_responses_per_second": 1.4963773004830767,
+        "outcomes": {
+          "dns_temporary": 3,
+          "http_response": 2,
+          "nxdomain": 26,
+          "transport": 1
+        },
+        "p95_total_ms": 2000.443,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    },
+    {
+      "worker": "cnc-do-worker-4",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 1.09798437502468,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "no_evidence": 1,
+          "probable": 1,
+          "unknown": 30
+        },
+        "completed": 32,
+        "completed_per_second": 31.92840610485253,
+        "elapsed_seconds": 1.002242326,
+        "findings": [
+          {
+            "cms": {
+              "name": "wordpress",
+              "verdict": "probable",
+              "version": "wordpress-homepage-v1",
+              "evidence": [
+                "wp-content resource"
+              ],
+              "complete": false
+            },
+            "host": "wordpress.org"
+          }
+        ],
+        "http_responses": 2,
+        "http_responses_per_second": 1.9955253815532832,
+        "outcomes": {
+          "http_response": 2,
+          "nxdomain": 30
+        },
+        "p95_total_ms": 9.1,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    },
+    {
+      "worker": "cnc-do-worker-5",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 2.1135615829844028,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "no_evidence": 1,
+          "unknown": 31
+        },
+        "completed": 32,
+        "completed_per_second": 15.95166231575107,
+        "elapsed_seconds": 2.00606052,
+        "findings": [],
+        "http_responses": 1,
+        "http_responses_per_second": 0.49848944736722095,
+        "outcomes": {
+          "dns_temporary": 2,
+          "http_response": 1,
+          "nxdomain": 29
+        },
+        "p95_total_ms": 107.925,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    },
+    {
+      "worker": "cnc-do-worker-6",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 0.19446070800768211,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "no_evidence": 1,
+          "unknown": 30
+        },
+        "completed": 31,
+        "completed_per_second": 397.8078835076846,
+        "elapsed_seconds": 0.077927063,
+        "findings": [],
+        "http_responses": 1,
+        "http_responses_per_second": 12.832512371215632,
+        "outcomes": {
+          "http_response": 1,
+          "nxdomain": 30
+        },
+        "p95_total_ms": 8.843,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    },
+    {
+      "worker": "cnc-do-worker-7",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 2.1118821250274777,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "no_evidence": 2,
+          "unknown": 28,
+          "verified": 1
+        },
+        "completed": 31,
+        "completed_per_second": 15.44175300506513,
+        "elapsed_seconds": 2.007544091,
+        "findings": [
+          {
+            "cms": {
+              "name": "wordpress",
+              "verdict": "verified",
+              "version": "wordpress-homepage-v1",
+              "evidence": [
+                "wp-content resource",
+                "wp-includes resource"
+              ],
+              "complete": false
+            },
+            "host": "whitehouse.gov"
+          }
+        ],
+        "http_responses": 3,
+        "http_responses_per_second": 1.494363194038561,
+        "outcomes": {
+          "dns_temporary": 2,
+          "http_response": 3,
+          "nxdomain": 26
+        },
+        "p95_total_ms": 541.998,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    },
+    {
+      "worker": "cnc-do-worker-8",
+      "binary_sha256": "8b617224d5cf704172b67511d744c885d4076e4fafe5ee92c7d374a91e806ebb",
+      "completion_seconds": 2.1161834580125287,
+      "services_preserved": true,
+      "result": {
+        "cms_counts": {
+          "no_evidence": 1,
+          "unknown": 29,
+          "verified": 1
+        },
+        "completed": 31,
+        "completed_per_second": 15.409742916733713,
+        "elapsed_seconds": 2.011714288,
+        "findings": [
+          {
+            "cms": {
+              "name": "wordpress",
+              "verdict": "verified",
+              "version": "wordpress-homepage-v1",
+              "evidence": [
+                "wp-content resource",
+                "wp-includes resource"
+              ],
+              "complete": false
+            },
+            "host": "techcrunch.com"
+          }
+        ],
+        "http_responses": 2,
+        "http_responses_per_second": 0.9941769623699169,
+        "outcomes": {
+          "dns_temporary": 1,
+          "http_response": 2,
+          "nxdomain": 28
+        },
+        "p95_total_ms": 27.806,
+        "scanner_version": "go-wordpress-v1",
+        "scope": "supplied_corpus_once"
+      }
+    }
+  ],
+  "limitations": [
+    "One bounded pass of a small corpus; not sustained internet-scale capacity.",
+    "Each host assigned once; no multiplication of a single-server rate.",
+    "Verified/probable are evidence classifications, not independently verified ground truth.",
+    "Central production persistence is validated separately."
+  ]
+}

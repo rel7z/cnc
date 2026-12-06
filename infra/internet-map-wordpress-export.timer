@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the single verified WordPress results file
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

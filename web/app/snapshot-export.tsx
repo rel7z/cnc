@@ -1,0 +1,23 @@
+'use client';
+import {useCallback,useEffect,useState} from 'react';
+import styles from './get.module.css';
+type Source={run_id:string;dataset_id:string;run_name:string;dataset_name:string};
+type Snapshot={id:string;target:number;domains:number;state:string;error?:string;created_at:string;metadata:{bytes?:number;storage_state?:string;backup_error?:string;receipt?:{bucket?:string}}};
+async function request<T>(path:string,body?:unknown):Promise<T>{const response=await fetch('/api/v2/results/'+path,{method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});const data=await response.json();if(!response.ok)throw Error(data.error||'Snapshot request failed');return data;}
+export default function SnapshotExport(){
+ const [sources,setSources]=useState<Source[]>([]),[selection,setSelection]=useState(''),[target,setTarget]=useState('500000');
+ const [jobs,setJobs]=useState<Snapshot[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[loaded,setLoaded]=useState(false);
+ const refresh=useCallback(async()=>{try{const [s,j]=await Promise.all([request<{items:Source[]}>('snapshot-sources'),request<{items:Snapshot[]}>('snapshots')]);setSources(s.items);setSelection(old=>old||((s.items[0]?.run_id||'')+':'+(s.items[0]?.dataset_id||'')));setJobs(j.items);setLoaded(true);setError('');}catch(e){setError(e instanceof Error?e.message:'Snapshot status unavailable');}},[]);
+ useEffect(()=>{void refresh();const timer=setInterval(()=>void refresh(),3000);return()=>clearInterval(timer);},[refresh]);
+ const source=sources.find(s=>s.run_id+':'+s.dataset_id===selection),count=Number(target);
+ const valid=Number.isSafeInteger(count)&&count>=1&&count<=10000000;
+ async function submit(){if(!source||!valid)return;setBusy(true);setError('');try{await request('snapshots',{run_id:source.run_id,dataset_id:source.dataset_id,target:count});await refresh();}catch(e){setError(e instanceof Error?e.message:'Snapshot could not be queued');}finally{setBusy(false);}}
+ return <section className={styles.card} aria-label='Verified WordPress snapshot export'>
+  <span className={styles.caption}>VERIFIED WORDPRESS · SNAPSHOT</span><h2>Export a target number of domains</h2>
+  <p>Choose how many unique verified WordPress domains to export from one run and dataset. One TXT.gz file; this target does not stop scanning or limit merged/wordpress.txt.</p>
+  <div className={styles.row}><label>Source run / dataset <select aria-label='Snapshot source run and dataset' value={selection} onChange={e=>setSelection(e.target.value)}><option value=''>Choose source</option>{sources.map(s=><option key={s.run_id+':'+s.dataset_id} value={s.run_id+':'+s.dataset_id}>{s.run_name} · {s.dataset_name}</option>)}</select></label><label>Target WordPress verified <input aria-label='Target WordPress verified' type='number' min='1' max='10000000' step='1' value={target} onChange={e=>setTarget(e.target.value)}/></label><button className={styles.primary} disabled={busy||!source||!valid} onClick={()=>void submit()}>{busy?'Queuing…':'Export snapshot'}</button></div>
+  {!valid&&<small role='alert'>Enter a whole number from 1 to 10,000,000.</small>}{error&&<p role='alert' className={styles.errorText}>{error}</p>}{loaded&&!sources.length&&<small>No run with a ready dataset is available.</small>}
+  <small>If fewer verified domains are available, the job reports the available count. Lower the target or export again after more results arrive. Status refreshes every 3 seconds.</small>
+  <div className={styles.tableWrap}><table><thead><tr><th>Created</th><th>Target / domains</th><th>Status</th><th>File</th></tr></thead><tbody>{jobs.map(job=><tr key={job.id}><td>{new Date(job.created_at.replace(' ','T')).toLocaleString()}<small>{job.id.slice(0,8)}</small></td><td>{job.target.toLocaleString()} / {job.domains.toLocaleString()}<small>{job.state==='ready'?'exported':job.state==='failed'?'available':'checking verified results'}</small></td><td><span className={styles.badge}>{job.state}</span>{job.error&&<small role='alert'>{job.error}</small>}{job.metadata.backup_error&&<small>{job.metadata.backup_error}</small>}</td><td>{job.state==='ready'?<><a className={styles.download} href={'/api/v2/results/snapshots/'+job.id+'/download'}>Download TXT.gz ↓</a><small>{job.metadata.receipt?.bucket?'Backed up to AWS S3':'Saved on controller'}</small></>:<span className={styles.muted}>{job.state==='failed'?'Adjust target and retry':'Preparing snapshot…'}</span>}</td></tr>)}</tbody></table></div>
+ </section>;
+}

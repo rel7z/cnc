@@ -1,4 +1,8 @@
 data/
 __pycache__/
-
 datasets/
+bin/
+*.key
+.env*
+*.log
+*.tmp
