@@ -28,7 +28,13 @@ dependencies=web/'node_modules'
 if dependencies.is_symlink():dependencies.unlink()
 if not dependencies.exists():subprocess.run(['cp','-a','--reflink=auto',str((root/'web/node_modules').resolve()),str(dependencies)],check=True)
 subprocess.run([root/'runtime/bin/node',web/'node_modules/next/dist/bin/next','build'],cwd=web,env=dict(os.environ,PATH=str(root/'runtime/bin')+':'+os.environ['PATH']),check=True)
-old={name:os.readlink(root/name) for name in ['get_control','get_engine','infra','web']}
+old={}
+for name in ['get_control','get_engine','infra','web','s3_datasets.py']:
+ current=root/name
+ if current.is_symlink():old[name]=os.readlink(current)
+ elif current.is_file():
+  previous=stage/('previous-'+name);shutil.copy2(current,previous);old[name]=str(previous)
+ else:raise RuntimeError('Unexpected release artifact layout: '+name)
 units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service']
 unit_rollback=stage/'previous-units';unit_rollback.mkdir(exist_ok=True)
 for unit in units:

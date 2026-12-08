@@ -57,3 +57,10 @@ At verification, all eight workers were online but new block allocation was
 held by the existing 35 GiB soft disk floor, with approximately 34 GiB free.
 This is disk backpressure, independently surfaced as `pipeline.scheduling`, not
 a dead consumer. No disk thresholds or workload scope were changed.
+
+Release cutover must include the top-level `s3_datasets.py` helper as well as
+package directories and the UI. Legacy flat helper files are copied into the
+release rollback directory before being replaced by a versioned symlink. Verify
+live hashes, not only staged test results: the archive consumer imports that
+helper from the deployment root. Production verification confirmed a new S3
+archive was verified and the pending archive queue reached zero after cutover.
