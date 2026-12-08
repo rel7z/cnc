@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 from s3_datasets import client,upload,restore
 from .pipeline import decode_payload
+from .service_health import Health,configure,infrastructure_error
 
 MAX_ARCHIVE_BYTES=32*1024*1024
 
@@ -29,7 +30,7 @@ def reserve(db,limit=16000):
         return ident
 
 
-def archive(db,directory,s3=None):
+def archive(db,directory,s3=None,progress=None):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     if not db.execute('SELECT pg_try_advisory_lock(174984,0)').fetchone()[0]:return {'state':'busy'}
     ident=None
@@ -45,14 +46,15 @@ def archive(db,directory,s3=None):
             for row in cursor:
                 if keys is None:keys=[c.name for c in cursor.description]
                 event=dict(zip(keys,row));event['payload']=decode_payload(event['payload'])
+                if progress:progress()
                 compressed.write((json.dumps(event,sort_keys=True,separators=(',',':'),default=str)+'\n').encode())
                 if output.tell()>MAX_ARCHIVE_BYTES:raise ArchiveTooLarge('Archive compressed size limit')
         if temp.stat().st_size>MAX_ARCHIVE_BYTES:raise ArchiveTooLarge('Archive compressed size limit')
         os.replace(temp,path)
         with path.open('rb') as stream:os.fsync(stream.fileno())
-        s3=s3 or client();receipt=upload(path,s3=s3)
+        s3=s3 or client();receipt=upload(path,s3=s3,**({'progress':progress} if progress else {}))
         verified=directory/(str(ident)+'.restore');verified.unlink(missing_ok=True)
-        try:restore(receipt,verified,s3=s3)
+        try:restore(receipt,verified,s3=s3,**({'progress':progress} if progress else {}))
         finally:verified.unlink(missing_ok=True)
         db.execute("UPDATE get_pipeline_archives SET state='verified',receipt=%s::jsonb,error=NULL,verified_at=now() WHERE id=%s",(json.dumps(receipt),ident))
         path.unlink(missing_ok=True)
@@ -62,9 +64,12 @@ def archive(db,directory,s3=None):
         temp.unlink(missing_ok=True)
         return {'state':'split','id':str(ident)}
     except Exception as error:
+        if infrastructure_error(error):raise
         if ident:db.execute('UPDATE get_pipeline_archives SET error=%s WHERE id=%s',(type(error).__name__,ident))
         raise
-    finally:db.execute('SELECT pg_advisory_unlock(174984,0)')
+    finally:
+        # A lost session already released its advisory lock; preserve the cause.
+        if not db.closed:db.execute('SELECT pg_advisory_unlock(174984,0)')
 
 
 def split_pending(db,ident):
@@ -133,15 +138,21 @@ def main():
     import psycopg
     parser=argparse.ArgumentParser();parser.add_argument('--directory',type=Path,default=Path('/var/lib/internet-map/result-archive'));args=parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    with psycopg.connect(os.environ['GET_DATABASE_URL'],autocommit=True) as db:
+    health=Health('archive')
+    with psycopg.connect(os.environ['GET_DATABASE_URL'],autocommit=True,connect_timeout=5) as db:
+        configure(db)
         while True:
             try:
-                result=archive(db,args.directory);cleanup(db)
+                result=archive(db,args.directory,progress=health.pulse);cleanup(db)
+                health.report(progress=result['state'])
                 if result['state']=='idle':time.sleep(5)
             except (psycopg.OperationalError,psycopg.InterfaceError):
+                health.report('database_unavailable','database_connection_lost')
                 logging.exception('Database session lost; supervisor will reconnect')
                 raise
-            except Exception:logging.exception('Archive retained for verified retry');time.sleep(5)
+            except Exception as error:
+                health.report('retrying',type(error).__name__)
+                logging.exception('Archive retained for verified retry');time.sleep(5)
 
 
 if __name__=='__main__':main()

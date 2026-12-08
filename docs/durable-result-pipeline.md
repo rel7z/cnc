@@ -11,3 +11,49 @@ The shipped worker service uses initial/max concurrency 8192, prefetch 8192, ada
 Validation covers durable acknowledgement before projection, replay/collision fencing, rollback, stale leases, WordPress-only projection, quarantine, verified archival before cleanup, and heartbeat/dashboard isolation from blocked projection/submit pools. `infra/benchmark-durable-pipeline.py` exercises simulated results on an isolated PostgreSQL schema. One 60-second fixture accepted and projected 173250 records, approximately 2813/s, with no quarantine; this is a storage benchmark, not internet scan throughput. Production performance must be measured over equal windows with the same worker count and workload, separating accepted, projected, and unique WordPress results.
 
 Persistent database-session failures raise to systemd rather than retrying a dead connection forever. Both projector and archive services use Restart=always and open a fresh connection on restart. The reconnect regression checks OperationalError and InterfaceError for both consumers; queued events and archive receipts remain in PostgreSQL.
+
+## Database restart and live-but-stuck recovery
+
+The 9 December 2026 incident was triggered by unattended OS library upgrades:
+`needrestart` restarted `postgresql@16-main` five times at 06:28–06:30 WIB.
+The old consumers caught connection errors and reused dead sessions forever,
+so systemd saw an active process while projection and archival were stalled.
+Commit 0221dc3 introduced fail-fast session recovery; this revision also covers
+nested error handlers, timeouts, per-consumer health and stuck processes.
+
+* Connection loss exits the consumer and systemd opens a fresh session. Database
+  cancellation, lock timeout, serialization failure and deadlock never increment
+  malformed-event counters or quarantine otherwise valid inbox events.
+* Consumer SQL has a 30-second statement timeout and 5-second lock timeout.
+  Projectors and archive use a 60-second progress watchdog; successful empty
+  cycles count as healthy. Streaming archives and S3 transfers pulse on actual
+  progress, not from an independent heartbeat thread. Failed loops do not pulse.
+* Private atomic health files under `/var/lib/internet-map/service-health` expose
+  individual stage state, last successful activity and stale status through
+  `metrics.pipeline.consumers` and the dashboard. Missing/stale health is never
+  inferred healthy from systemd `active`. Scheduling status also exposes disk
+  backpressure and whether new blocks may be allocated, independently of health. Campaign health is informational; its
+  long source downloads do not use the short projection watchdog.
+* PostgreSQL tuning is serialized by a filesystem lock. Reloadable changes use
+  reload; postmaster changes restart the actual cluster with an explicit reason.
+  Security upgrades remain enabled; recovery must tolerate their DB restarts.
+* Deployment validates PostgreSQL readiness, builds before cutover, retains old
+  units/source links and restarts consumers to load their new implementation.
+  Worker processes and durable inbox/checkpoints are preserved.
+
+Validation: `test_service_reconnect.py`, `test_pipeline.py`, and
+`test_s3_datasets.py` cover error classification, actual backend termination,
+lock timeout, exact replay and archive integrity. Root may additionally run
+`infra/validate-service-recovery.py` from a staged release: it creates a private,
+socket-only disposable PostgreSQL cluster and a transient systemd unit, restarts
+only that cluster, freezes only that test consumer, verifies automatic recovery,
+and removes its own resources. It never restarts the production database.
+
+Fault-test proof on the staged release: isolated PostgreSQL restart recovered in
+1.81 seconds; SIGSTOP of its disposable consumer recovered in 8.96 seconds with
+a 5-second test watchdog (production uses 60 seconds). All four production
+projectors and archive subsequently reported independent healthy heartbeats.
+At verification, all eight workers were online but new block allocation was
+held by the existing 35 GiB soft disk floor, with approximately 34 GiB free.
+This is disk backpressure, independently surfaced as `pipeline.scheduling`, not
+a dead consumer. No disk thresholds or workload scope were changed.

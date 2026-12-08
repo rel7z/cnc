@@ -6,6 +6,7 @@ import os
 import time
 from uuid import UUID,uuid4,uuid5
 from . import wordpress_live,plugin_search,pipeline
+from .service_health import Health,configure,infrastructure_error
 
 
 def materialize(db,rows,partition):
@@ -134,6 +135,7 @@ def step(db,worker=0,workers=4,size=1024):
             try:
                 with db.transaction():materialize(db,rows,partition)
             except Exception as error:
+                if infrastructure_error(error):raise
                 logging.exception('Projection failed; durable inbox retained')
                 if max(db.execute('SELECT failures FROM get_pipeline_inbox WHERE id=ANY(%s)',(ids,)).fetchall())[0]>=2:
                     for row in rows:
@@ -141,6 +143,7 @@ def step(db,worker=0,workers=4,size=1024):
                             with db.transaction():materialize(db,[row],partition)
                             db.execute("UPDATE get_pipeline_inbox SET state='projected',projected_at=now(),error=NULL WHERE id=%s",(row[0],))
                         except Exception as isolated:
+                            if infrastructure_error(isolated):raise
                             db.execute("UPDATE get_pipeline_inbox SET state='quarantined',failures=failures+1,error=%s WHERE id=%s",(type(isolated).__name__,row[0]))
                 else:db.execute('UPDATE get_pipeline_inbox SET failures=failures+1,error=%s WHERE id=ANY(%s)',(type(error).__name__,ids))
                 return len(rows)
@@ -190,17 +193,23 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--worker',type=int,default=0);parser.add_argument('--workers',type=int,default=4);args=parser.parse_args()
     if not 0<=args.worker<args.workers<=64:raise ValueError('Invalid projection assignment')
     logging.basicConfig(level=logging.INFO)
-    with psycopg.connect(os.environ['GET_DATABASE_URL'],autocommit=True) as db:
+    health=Health('projector-'+str(args.worker))
+    with psycopg.connect(os.environ['GET_DATABASE_URL'],autocommit=True,connect_timeout=5) as db:
+        configure(db)
         last=0
         while True:
             try:
                 more=step(db,args.worker,args.workers)
                 if args.worker==0 and time.monotonic()-last>=1:aggregate(db);last=time.monotonic()
+                health.report(progress=more)
                 if not more:time.sleep(.25)
             except (psycopg.OperationalError,psycopg.InterfaceError):
+                health.report('database_unavailable','database_connection_lost')
                 logging.exception('Database session lost; supervisor will reconnect')
                 raise
-            except Exception:logging.exception('Projection consumer will retry');time.sleep(1)
+            except Exception as error:
+                health.report('retrying',type(error).__name__)
+                logging.exception('Projection consumer will retry');time.sleep(1)
 
 
 if __name__=='__main__':main()

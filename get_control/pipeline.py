@@ -160,7 +160,11 @@ def status(db):
     for key in names:
         if key!='last_archive_verified_at' and result[key] is not None:result[key]=float(result[key]) if key in ('projection_lag_seconds','archive_lag_seconds') else int(result[key])
     config=db.execute('SELECT hot_seconds,hot_bytes,worker_ids FROM get_pipeline_config WHERE id=1').fetchone()
-    return dict(result,hot_seconds=config[0],hot_bytes=config[1],canary_workers=config[2])
+    from .service_health import statuses
+    disk_root=Path('/var/lib/internet-map')
+    admission=admission_credit(db,disk_root if disk_root.exists() else Path('/'))
+    scheduling=dict(admission,new_blocks_allowed=admission['credit']>0 and admission['reason']!='disk_soft')
+    return dict(result,hot_seconds=config[0],hot_bytes=config[1],canary_workers=config[2],consumers=statuses(),scheduling=scheduling)
 
 
 def admit_block(db,owner,ident,run,dataset,after,through,generation,results,protocol=2):

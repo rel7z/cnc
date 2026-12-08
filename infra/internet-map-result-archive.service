@@ -1,7 +1,14 @@
 [Unit]
 Description=Internet Map verified compressed GET result archive and retention
-After=network-online.target postgresql.service
+After=network-online.target postgresql@16-main.service
+StartLimitIntervalSec=0
 [Service]
+NotifyAccess=main
+WatchdogSec=60
+TimeoutAbortSec=5
+LimitCORE=0
+TimeoutStopSec=40
+ExecStartPre=/usr/bin/pg_isready -q -t 5 -d internet_map_get
 User=internet-map
 WorkingDirectory=/opt/internet-map
 EnvironmentFile=/etc/internet-map/control.env

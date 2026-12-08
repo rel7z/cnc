@@ -114,4 +114,38 @@ class PipelineTests(unittest.TestCase):
   self.db.execute('UPDATE get_pipeline_config SET enabled=true,worker_ids=%s::jsonb',(json.dumps(['w1']),))
   self.assertTrue(pipeline.enabled(self.db,'w1'));self.assertFalse(pipeline.enabled(self.db,'w2'))
 
+
+ def test_database_errors_never_increment_poison_failures(self):
+  import psycopg
+  self.accept()
+  for error in [psycopg.OperationalError,psycopg.errors.QueryCanceled,psycopg.errors.DeadlockDetected,psycopg.errors.LockNotAvailable]:
+   with patch('get_control.projection.materialize',side_effect=error('fixture infrastructure failure')):
+    with self.assertRaises(error):projection.step(self.db,0,1)
+   self.assertEqual(self.db.execute("SELECT count(*) FROM get_pipeline_inbox WHERE failures<>0 OR state<>'ready'").fetchone()[0],0)
+  self.drain();self.assertEqual(self.db.execute('SELECT count(*) FROM get_results').fetchone()[0],2)
+
+ def test_backend_termination_reconnect_preserves_durable_events(self):
+  import psycopg
+  self.accept()
+  # Kill only our disposable-schema client, never the cluster or another service.
+  victim=psycopg.connect(os.environ['GET_TEST_DSN'],autocommit=True,options='-c search_path='+self.schema)
+  try:
+   self.assertTrue(self.db.execute('SELECT pg_terminate_backend(%s)',(victim.info.backend_pid,)).fetchone()[0])
+   with self.assertRaises(psycopg.OperationalError):projection.step(victim,0,1)
+  finally:victim.close()
+  self.drain();self.drain()
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_results').fetchone()[0],2)
+  self.assertEqual(self.db.execute('SELECT persisted_terminal FROM get_run_commits').fetchone()[0],2)
+
+ def test_lock_timeout_retains_events_for_retry(self):
+  import psycopg
+  from get_control.service_health import configure
+  self.accept();configure(self.db);self.db.execute("SET lock_timeout='100ms'")
+  with psycopg.connect(os.environ['GET_TEST_DSN'],autocommit=True,options='-c search_path='+self.schema) as other:
+   other.execute('BEGIN');other.execute('LOCK TABLE get_tasks IN ACCESS EXCLUSIVE MODE')
+   with self.assertRaises(psycopg.errors.LockNotAvailable):projection.step(self.db,0,1)
+   other.execute('ROLLBACK')
+  self.assertEqual(self.db.execute('SELECT max(failures) FROM get_pipeline_inbox').fetchone()[0],0)
+  self.drain();self.assertEqual(self.db.execute('SELECT count(*) FROM get_results').fetchone()[0],2)
+
 if __name__=='__main__':unittest.main()

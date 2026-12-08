@@ -19,6 +19,7 @@ from urllib.request import urlopen
 from uuid import uuid4
 from . import blocks,commoncrawl,crtsh,ingest,wordpress_live,collection,pipeline
 from .domain import normalize
+from .service_health import Health,infrastructure_error,configure as configure_session
 
 SOURCE='https://data.commoncrawl.org/projects/hyperlinkgraph/cc-main-2026-sep-oct-nov/domain/cc-main-2026-sep-oct-nov-domain-vertices.txt.gz'
 SCHEMA='''
@@ -315,7 +316,8 @@ def discover(db):
                     c.executemany("INSERT INTO get_wp_campaign_sources(url,kind) VALUES (%s,'parquet') ON CONFLICT DO NOTHING",[('https://data.commoncrawl.org/'+p,) for p in listing['paths']])
             break
         db.execute("UPDATE get_wp_campaign SET next_discovery=now()+interval '6 hours',error=NULL,updated_at=now() WHERE id=1")
-    except Exception:
+    except Exception as error:
+        if infrastructure_error(error):raise
         db.execute("UPDATE get_wp_campaign SET next_discovery=now()+interval '5 minutes',error='Common Crawl discovery unavailable; retrying',updated_at=now() WHERE id=1")
         logging.exception('CC manifest discovery failed')
 
@@ -344,6 +346,7 @@ def cc_tick(db,reader):
         if eof and kind!='dataset':
             reader.close();reader.path(url).unlink(missing_ok=True)
     except Exception as error:
+        if infrastructure_error(error):raise
         reader.close()
         db.execute("UPDATE get_wp_campaign_sources SET error=%s,retry_at=now()+interval '5 minutes' WHERE id=%s",(type(error).__name__+': '+str(error)[:200],ident))
         logging.exception('CC source failed; checkpoint retained')
@@ -386,6 +389,7 @@ def ct_tick(db,root,client=None):
                 merge_corpus(db,batch_id,active)
             db.execute('UPDATE get_wp_campaign_ct SET cursor=%s,exhausted=%s,active_dataset=NULL WHERE dataset_id=%s',(row[0],not row[1],dataset))
     except Exception as error:
+        if infrastructure_error(error):raise
         db.execute("UPDATE get_wp_campaign_batches SET error=%s,retry_at=now()+interval '5 minutes' WHERE dataset_id=%s",(type(error).__name__+': '+str(error)[:200],active))
         if isinstance(error,ValueError):
             # One oversized/invalid seed must not permanently block all later
@@ -407,7 +411,9 @@ def main():
     parser.add_argument('--root',type=Path,default=Path('/var/lib/internet-map/campaign'));parser.add_argument('--min-free-gib',type=int,default=25);parser.add_argument('--once',action='store_true')
     args=parser.parse_args();args.root.mkdir(parents=True,exist_ok=True)
     dsn=os.environ['GET_DATABASE_URL'];logging.basicConfig(level=logging.INFO)
-    with psycopg.connect(dsn,autocommit=True) as db:
+    health=Health('campaign')
+    with psycopg.connect(dsn,autocommit=True,connect_timeout=5) as db:
+        configure_session(db)
         if not db.execute("SELECT pg_try_advisory_lock(hashtext('internet-map-wp-campaign'))").fetchone()[0]:raise RuntimeError('Campaign leader already running')
         configure(db,args.worker,args.target,args.canary_size,args.batch_size,args.allow_worker_change,args.collect_before_scan)
         if args.worker=='all':
@@ -422,7 +428,8 @@ def main():
             db.execute("INSERT INTO get_wp_campaign_sources(url,kind) VALUES (%s,'dataset') ON CONFLICT DO NOTHING",('dataset:'+dataset,))
         reader=Reader(args.root/'sources');ct=None
         def ct_work():
-            with psycopg.connect(dsn,autocommit=True) as connection:
+            with psycopg.connect(dsn,autocommit=True,connect_timeout=5) as connection:
+                configure_session(connection)
                 ct_tick(connection,args.root,collection.RemoteCTClient(connection) if collection.enabled(connection) else None)
         with ThreadPoolExecutor(max_workers=1) as executor:
             try:
@@ -439,8 +446,11 @@ def main():
                         if ct is None or ct.done():
                             if ct:
                                 try:ct.result()
-                                except Exception:logging.exception('CT scheduler will retry')
+                                except Exception as error:
+                                    if infrastructure_error(error):raise
+                                    logging.exception('CT scheduler will retry')
                             ct=executor.submit(ct_work)
+                    health.report()
                     if args.once:return
                     time.sleep(1)
             finally:reader.close()
