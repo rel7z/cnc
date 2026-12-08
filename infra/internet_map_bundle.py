@@ -60,11 +60,11 @@ def repair_once(cnc_config):
 
 def _repair_once(cnc_config):
     """Repair only the owned local tunnel, never cloud services or authentication."""
-    cnc=json.loads(Path(cnc_config).read_text())
     profile=SUPPORT/'config.json'
     if not profile.is_file():return 'not-configured'
     cfg=json.loads(profile.read_text())
-    if any(cfg.get(a)!=cnc.get(b) for a,b in [('controller','ssh_alias'),('ssh_config','ssh_config')]):
+    cnc={} if cfg.get('standalone') else json.loads(Path(cnc_config).read_text())
+    if not cfg.get('standalone') and any(cfg.get(a)!=cnc.get(b) for a,b in [('controller','ssh_alias'),('ssh_config','ssh_config')]):
         return 'controller-mismatch'
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     url='http://127.0.0.1:'+str(int(cfg['local_port']))+'/api/v2/datasets'

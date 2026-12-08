@@ -22,6 +22,16 @@ class BundleTests(unittest.TestCase):
                 self.assertEqual(bundle.repair_once(cnc),'controller-mismatch')
                 load.assert_not_called()
 
+    def test_standalone_repair_does_not_require_cnc_profile(self):
+        import io
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);support=root/'support';support.mkdir()
+            (support/'config.json').write_text(json.dumps({'standalone':True,'local_port':13501}))
+            opener=MagicMock();opener.open.return_value=io.BytesIO(b'{"items":[]}')
+            with patch.object(bundle,'SUPPORT',support),patch.object(bundle.urllib.request,'build_opener',return_value=opener):
+                self.assertEqual(bundle.repair_once(root/'missing-cnc.json'),'healthy')
+
     def test_repair_reconnects_owned_tunnel_and_checks_response(self):
         import io
         from unittest.mock import MagicMock
