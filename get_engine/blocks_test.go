@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -188,5 +189,18 @@ func TestStaleHeartbeatCannotDropNewGeneration(t *testing.T) {
 	blocks, queued, _, err := b.snapshot()
 	if err != nil || len(blocks) != 1 || blocks[0].Generation != 2 || queued != 1 {
 		t.Fatalf("new generation lost: %+v %d %v", blocks, queued, err)
+	}
+}
+
+func TestWordPressProfileOmitsPluginBranchAndSelectionIsExplicit(t *testing.T) {
+	ctx := AnalysisContext{ContentType: "text/html", Target: "example.org", FinalURL: "https://example.org/"}
+	htmlBody := `<meta name="generator" content="WordPress"><script src="/wp-content/plugins/akismet/a.js"></script><script src="/wp-content/plugins/other/a.js"></script>`
+	finding, _, err := analyzeResponse(strings.NewReader(htmlBody), ctx, 65536, []AnalyzerFactory{newWordPressOnlyAnalyzer})
+	if err != nil || finding.Findings[0].CMS.Verdict != "verified" || finding.Findings[0].PluginScan != nil {
+		t.Fatalf("WordPress-only profile: %+v %v", finding, err)
+	}
+	selected, _, err := analyzeResponse(strings.NewReader(htmlBody), ctx, 65536, []AnalyzerFactory{selectedWordPressPlugins([]string{"akismet"})})
+	if err != nil || len(selected.Findings[0].PluginScan.Plugins) != 1 || selected.Findings[0].PluginScan.Plugins[0].Slug != "akismet" {
+		t.Fatalf("selection not applied: %+v %v", selected, err)
 	}
 }

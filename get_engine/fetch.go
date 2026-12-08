@@ -220,7 +220,11 @@ func classify(err error) string {
 	}
 	return "transport"
 }
-func (f *Fetcher) Fetch(parent context.Context, host string) FetchResult {
+func (f *Fetcher) Fetch(parent context.Context, host string, selected ...[]AnalyzerFactory) FetchResult {
+	factories := f.Analyzers
+	if len(selected) > 0 {
+		factories = selected[0]
+	}
 	client, releaseClient := f.acquireClient()
 	defer releaseClient()
 
@@ -328,7 +332,7 @@ func (f *Fetcher) Fetch(parent context.Context, host string) FetchResult {
 			}
 		}
 		analysisStart := time.Now()
-		analysis, n, e := analyzeResponse(response.Body, AnalysisContext{ContentType: response.Header.Get("Content-Type"), Target: host, FinalURL: current}, f.MaxBytes, responseAnalyzers(f.Analyzers))
+		analysis, n, e := analyzeResponse(response.Body, AnalysisContext{ContentType: response.Header.Get("Content-Type"), Target: host, FinalURL: current}, f.MaxBytes, responseAnalyzers(factories))
 		traceMu.Lock()
 		timing.BodyAnalysis = float64(time.Since(analysisStart).Microseconds()) / 1000
 		traceMu.Unlock()

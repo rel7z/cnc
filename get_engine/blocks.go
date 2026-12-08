@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,11 +24,13 @@ type BlockTarget struct {
 	Generation int64   `json:"generation"`
 }
 type DatasetBlock struct {
-	ID         string        `json:"id"`
-	Generation int64         `json:"generation"`
-	Targets    []BlockTarget `json:"targets,omitempty"`
-	Count      int           `json:"count"`
-	State      string        `json:"state"`
+	Profile     string        `json:"profile,omitempty"`
+	PluginSlugs []string      `json:"plugin_slugs,omitempty"`
+	ID          string        `json:"id"`
+	Generation  int64         `json:"generation"`
+	Targets     []BlockTarget `json:"targets,omitempty"`
+	Count       int           `json:"count"`
+	State       string        `json:"state"`
 }
 type BlockResult struct {
 	Result
@@ -40,6 +43,12 @@ type blockPermission struct {
 	paused     bool
 }
 type blockEngine struct {
+	uploading         sync.Map
+	fetchers          sync.Map
+	credit            atomic.Int64
+	hasCredit         atomic.Bool
+	previousPending   int
+	pressureWindows   int
 	a                 *Agent
 	mu                sync.Mutex
 	permissions       map[string]blockPermission
@@ -164,6 +173,17 @@ func (b *blockEngine) drop(id string, generation int64) error {
 				}
 			}
 		}
+		index := tx.Bucket([]byte("block_pending_index"))
+		if index != nil {
+			c := index.Cursor()
+			prefix := []byte(id + "/")
+			for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+				if e := c.Delete(); e != nil {
+					return e
+				}
+			}
+		}
+		b.fetchers.Delete(id)
 		return tx.Bucket([]byte("blocks")).Delete([]byte(id))
 	})
 }
@@ -185,7 +205,14 @@ func (b *blockEngine) renew(ctx context.Context) error {
 	temporary := b.a.Temporary.Load()
 	cpu, available := resources()
 	used, limit := cgroupMemory()
-	pressure := (available > 0 && available < 320<<20) || (limit > 0 && used > limit*85/100) || pending > 16384
+	growing := pending > 16384 && pending > b.previousPending
+	if growing {
+		b.pressureWindows++
+	} else {
+		b.pressureWindows = 0
+	}
+	pressure := (available > 0 && available < 320<<20) || (limit > 0 && used > limit*85/100) || pending >= 100000 || b.pressureWindows >= 3
+	b.previousPending = pending
 	if cpu > 96 {
 		b.saturated++
 	} else {
@@ -193,15 +220,20 @@ func (b *blockEngine) renew(ctx context.Context) error {
 	}
 	b.baseline.observe(completed-b.previousCompleted, temporary-b.previousTemporary, b.a.Limit.Load(), pressure)
 	if b.a.Adaptive && (!b.previousTime.IsZero()) {
-		b.a.Limit.Store(nextConcurrency(b.a.Limit.Load(), int64(b.a.Maximum), responses-b.previousResponses, cpu, b.saturated, b.baseline.degraded, pressure))
+		b.a.Limit.Store(nextConcurrency(b.a.Limit.Load(), b.effectiveCeiling(), max(responses-b.previousResponses, completed-b.previousCompleted), cpu, b.saturated, b.baseline.degraded, pressure))
 	}
 
-	metrics := map[string]any{"version": "go-dataset-blocks-plugins-v2", "capabilities": []string{"dataset_blocks_v1"}, "local_queue_depth": queued, "spool_pending": pending, "active": b.a.Active.Load(), "concurrency": b.a.Limit.Load(), "completed_total": b.a.Completed.Load(), "completed_per_second": float64(b.a.Completed.Load()) / max(1, time.Since(b.started).Seconds()), "persisted_per_second": float64(b.persisted.Load()) / max(1, time.Since(b.started).Seconds()), "target_wait_seconds": float64(b.waited.Load()) / 1e9, "heap_bytes": mem.Alloc, "cpu_percent": cpu, "available_memory_bytes": available, "resource_pressure": pressure, "http_responses_per_second": float64(responses-b.previousResponses) / elapsed}
+	metrics := map[string]any{"version": "go-durable-pipeline-v3", "capabilities": []string{"dataset_blocks_v1", "durable_results_v3"}, "local_queue_depth": queued, "spool_pending": pending, "active": b.a.Active.Load(), "concurrency": b.a.Limit.Load(), "completed_total": b.a.Completed.Load(), "completed_per_second": float64(b.a.Completed.Load()) / max(1, time.Since(b.started).Seconds()), "persisted_per_second": float64(b.persisted.Load()) / max(1, time.Since(b.started).Seconds()), "target_wait_seconds": float64(b.waited.Load()) / 1e9, "heap_bytes": mem.Alloc, "cpu_percent": cpu, "available_memory_bytes": available, "resource_pressure": pressure, "http_responses_per_second": float64(responses-b.previousResponses) / elapsed}
 	var response struct {
 		Renewed []struct {
 			ID    string `json:"id"`
 			State string `json:"state"`
 		} `json:"renewed"`
+		PipelineVersion int64 `json:"pipeline_version"`
+		Admission       *struct {
+			Credit int64  `json:"credit"`
+			Reason string `json:"reason"`
+		} `json:"admission"`
 		Tuning struct {
 			Maximum int64 `json:"max_concurrency"`
 		} `json:"tuning"`
@@ -233,8 +265,19 @@ func (b *blockEngine) renew(ctx context.Context) error {
 		b.permissions[block.ID] = blockPermission{generation: block.Generation, until: started.Add(110 * time.Second), paused: state != "running"}
 		b.mu.Unlock()
 	}
+	if response.PipelineVersion > 0 {
+		b.a.Protocol.Store(response.PipelineVersion)
+	}
+	if response.Admission != nil {
+		b.credit.Store(response.Admission.Credit)
+		b.hasCredit.Store(true)
+	}
 	if response.Tuning.Maximum > 0 {
-		b.a.Limit.Store(min(int64(b.a.Maximum), response.Tuning.Maximum))
+		ceiling := min(int64(b.a.Maximum), response.Tuning.Maximum)
+		b.a.Ceiling.Store(ceiling)
+		if b.a.Limit.Load() > ceiling {
+			b.a.Limit.Store(ceiling)
+		}
 	}
 	return nil
 }
@@ -257,7 +300,11 @@ func (b *blockEngine) dispatch(ctx context.Context) error {
 	if free := hostAvailableMemory(); free > 0 && free < 320<<20 {
 		return nil
 	}
-	slots := min(256, int(b.a.Limit.Load()-b.a.Active.Load()))
+	ceiling := b.a.Limit.Load()
+	if b.hasCredit.Load() {
+		ceiling = min(ceiling, b.credit.Load())
+	}
+	slots := min(256, int(ceiling-b.a.Active.Load()))
 	if slots > 0 {
 		if queued == 0 {
 			b.waited.Add(int64(20 * time.Millisecond))
@@ -297,7 +344,7 @@ func (b *blockEngine) dispatch(ctx context.Context) error {
 				if !b.allowed(t) {
 					return
 				}
-				result := BlockResult{Result: Result{FetchResult: b.a.Fetcher.Fetch(ctx, t.Host), TaskID: t.ID, Generation: t.Generation, AttemptID: uuid(), ObservedAt: time.Now().UTC()}, BlockID: t.BlockID, Attempt: t.Attempt}
+				result := BlockResult{Result: Result{FetchResult: b.a.Fetcher.Fetch(ctx, t.Host, b.factories(t.BlockID)), TaskID: t.ID, Generation: t.Generation, AttemptID: uuid(), ObservedAt: time.Now().UTC()}, BlockID: t.BlockID, Attempt: t.Attempt}
 				err := b.a.DB.Batch(func(tx *bolt.Tx) error {
 					// Stale in-flight work must not resurrect a dropped block.
 					rawBlock := tx.Bucket([]byte("blocks")).Get([]byte(t.BlockID))
@@ -316,6 +363,9 @@ func (b *blockEngine) dispatch(ctx context.Context) error {
 						return e
 					}
 					if e = tx.Bucket([]byte("block_pending")).Put([]byte(result.AttemptID), raw); e != nil {
+						return e
+					}
+					if e = tx.Bucket([]byte("block_pending_index")).Put([]byte(t.BlockID+"/"+result.AttemptID), []byte(result.AttemptID)); e != nil {
 						return e
 					}
 					return tx.Bucket([]byte("block_queue")).Delete(targetKey(t))
@@ -346,7 +396,7 @@ func (b *blockEngine) dispatch(ctx context.Context) error {
 			Block *DatasetBlock `json:"block"`
 		}
 		started := time.Now()
-		if err = b.a.post(ctx, "blocks-claim", map[string]any{"known": known, "capabilities": []string{"dataset_blocks_v1"}}, &response); err != nil {
+		if err = b.a.post(ctx, "blocks-claim", map[string]any{"known": known, "capabilities": []string{"dataset_blocks_v1", "durable_results_v3"}}, &response); err != nil {
 			return err
 		}
 		if response.Block != nil {
@@ -361,25 +411,53 @@ func (b *blockEngine) upload(ctx context.Context) error {
 	blockID := ""
 	generation := int64(0)
 	size := 0
+	reservation := ""
+	defer func() {
+		if reservation != "" {
+			b.uploading.Delete(reservation)
+		}
+	}()
 	err := b.a.DB.View(func(tx *bolt.Tx) error {
-		c := tx.Bucket([]byte("block_pending")).Cursor()
-		for k, v := c.First(); k != nil && len(batch) < 1024; k, v = c.Next() {
-			var r BlockResult
-			if e := json.Unmarshal(v, &r); e != nil {
-				return e
+		index := tx.Bucket([]byte("block_pending_index"))
+		if index == nil {
+			return fmt.Errorf("missing pending spool index")
+		}
+		cursor := index.Cursor()
+		for k, id := cursor.First(); k != nil; {
+			split := bytes.IndexByte(k, '/')
+			if split < 0 {
+				return fmt.Errorf("invalid pending spool index")
 			}
-			if blockID == "" {
-				blockID = r.BlockID
-				generation = r.Generation
-			}
-			if r.BlockID != blockID || r.Generation != generation {
+			candidate := string(k[:split])
+			if _, busy := b.uploading.LoadOrStore(candidate, true); busy {
+				k, id = cursor.Seek([]byte(candidate + "0"))
 				continue
 			}
-			if size+len(v) > 6<<20 {
-				break
+			reservation = candidate
+			prefix := []byte(candidate + "/")
+			for ; k != nil && bytes.HasPrefix(k, prefix) && len(batch) < 1024; k, id = cursor.Next() {
+				raw := tx.Bucket([]byte("block_pending")).Get(id)
+				if raw == nil {
+					return fmt.Errorf("pending spool index refers to missing event")
+				}
+				var r BlockResult
+				if e := json.Unmarshal(raw, &r); e != nil {
+					return e
+				}
+				if blockID == "" {
+					blockID = r.BlockID
+					generation = r.Generation
+				}
+				if r.Generation != generation {
+					return fmt.Errorf("mixed spool generations")
+				}
+				if size+len(raw) > 6<<20 {
+					break
+				}
+				size += len(raw)
+				batch = append(batch, r)
 			}
-			size += len(v)
-			batch = append(batch, r)
+			break
 		}
 		return nil
 	})
@@ -407,6 +485,9 @@ func (b *blockEngine) upload(ctx context.Context) error {
 		err = b.a.DB.Update(func(tx *bolt.Tx) error {
 			for _, id := range append(response.Persisted, response.Discarded...) {
 				if err := tx.Bucket([]byte("block_pending")).Delete([]byte(id)); err != nil {
+					return err
+				}
+				if err := tx.Bucket([]byte("block_pending_index")).Delete([]byte(blockID + "/" + id)); err != nil {
 					return err
 				}
 			}
@@ -446,21 +527,11 @@ func (b *blockEngine) upload(ctx context.Context) error {
 	for _, block := range blocks {
 		empty := true
 		err = b.a.DB.View(func(tx *bolt.Tx) error {
-			for _, name := range []string{"block_queue", "block_pending"} {
-				e := tx.Bucket([]byte(name)).ForEach(func(k, v []byte) error {
-					var item struct {
-						BlockID string `json:"block_id"`
-					}
-					if e := json.Unmarshal(v, &item); e != nil {
-						return e
-					}
-					if item.BlockID == block.ID {
-						empty = false
-					}
-					return nil
-				})
-				if e != nil {
-					return e
+			prefix := []byte(block.ID + "/")
+			for _, name := range []string{"block_queue", "block_pending_index"} {
+				k, _ := tx.Bucket([]byte(name)).Cursor().Seek(prefix)
+				if k != nil && bytes.HasPrefix(k, prefix) {
+					empty = false
 				}
 			}
 			return nil
@@ -496,12 +567,30 @@ func (a *Agent) RunBlocks(ctx context.Context) error {
 		return err
 	}
 	if err := a.DB.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{"blocks", "block_queue", "block_pending"} {
+		for _, name := range []string{"blocks", "block_queue", "block_pending", "block_pending_index"} {
 			if _, e := tx.CreateBucketIfNotExists([]byte(name)); e != nil {
 				return e
 			}
 		}
 		return nil
+	}); err != nil {
+		return err
+	}
+	if err := a.DB.Update(func(tx *bolt.Tx) error {
+		if err := tx.DeleteBucket([]byte("block_pending_index")); err != nil {
+			return err
+		}
+		index, err := tx.CreateBucket([]byte("block_pending_index"))
+		if err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("block_pending")).ForEach(func(k, v []byte) error {
+			var r BlockResult
+			if err := json.Unmarshal(v, &r); err != nil {
+				return err
+			}
+			return index.Put([]byte(r.BlockID+"/"+r.AttemptID), k)
+		})
 	}); err != nil {
 		return err
 	}
@@ -516,7 +605,7 @@ func (a *Agent) RunBlocks(ctx context.Context) error {
 	for _, loop := range []struct {
 		period time.Duration
 		fn     func(context.Context) error
-	}{{10 * time.Second, b.renew}, {100 * time.Millisecond, b.upload}, {20 * time.Millisecond, b.dispatch}} {
+	}{{10 * time.Second, b.renew}, {10 * time.Millisecond, b.upload}, {10 * time.Millisecond, b.upload}, {10 * time.Millisecond, b.upload}, {10 * time.Millisecond, b.upload}, {20 * time.Millisecond, b.dispatch}} {
 		loops.Add(1)
 		go func(period time.Duration, fn func(context.Context) error) {
 			defer loops.Done()
@@ -542,4 +631,32 @@ func (a *Agent) RunBlocks(ctx context.Context) error {
 	loops.Wait()
 	b.fetches.Wait()
 	return nil
+}
+
+func (b *blockEngine) factories(id string) []AnalyzerFactory {
+	if cached, ok := b.fetchers.Load(id); ok {
+		return cached.([]AnalyzerFactory)
+	}
+	var block DatasetBlock
+	_ = b.a.DB.View(func(tx *bolt.Tx) error {
+		raw := tx.Bucket([]byte("blocks")).Get([]byte(id))
+		if raw != nil {
+			return json.Unmarshal(raw, &block)
+		}
+		return nil
+	})
+	selected := []AnalyzerFactory{newWordPressOnlyAnalyzer}
+	if block.Profile == "plugins" && len(block.PluginSlugs) > 0 {
+		selected = []AnalyzerFactory{selectedWordPressPlugins(block.PluginSlugs)}
+	}
+	value, _ := b.fetchers.LoadOrStore(id, selected)
+	return value.([]AnalyzerFactory)
+}
+
+func (b *blockEngine) effectiveCeiling() int64 {
+	ceiling := int64(b.a.Maximum)
+	if tuned := b.a.Ceiling.Load(); tuned > 0 {
+		ceiling = min(ceiling, tuned)
+	}
+	return ceiling
 }

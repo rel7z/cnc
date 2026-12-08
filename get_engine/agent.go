@@ -54,6 +54,7 @@ func uuid() string {
 }
 
 type Agent struct {
+	Protocol          atomic.Int64
 	Ceiling           atomic.Int64
 	Origin, Token     string
 	Client            *http.Client
@@ -110,7 +111,11 @@ func (a *Agent) post(ctx context.Context, action string, payload, out any) error
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", a.Origin+"/api/v2/agent/"+action, bytes.NewReader(data))
+	version := "v2"
+	if a.Protocol.Load() >= 3 && (action == "blocks-submit" || action == "submit") {
+		version = "v3"
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", a.Origin+"/api/"+version+"/agent/"+action, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}

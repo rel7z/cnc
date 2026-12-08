@@ -289,3 +289,86 @@ CREATE TABLE IF NOT EXISTS get_collection_jobs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS get_collection_ct_seed ON get_collection_jobs(seed) WHERE kind='crtsh';
 CREATE INDEX IF NOT EXISTS get_collection_pending ON get_collection_jobs(state,retry_at,id);
+
+
+
+
+
+
+
+
+
+
+
+CREATE TABLE IF NOT EXISTS get_pipeline_config (
+ id integer PRIMARY KEY CHECK(id=1),enabled boolean NOT NULL DEFAULT false,worker_ids jsonb,
+ soft_free_gib integer NOT NULL DEFAULT 35,hard_free_gib integer NOT NULL DEFAULT 25,
+ hot_seconds integer NOT NULL DEFAULT 1800,hot_bytes bigint NOT NULL DEFAULT 8589934592
+);
+INSERT INTO get_pipeline_config(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS get_pipeline_health(id integer PRIMARY KEY CHECK(id=1),projection_lag_seconds double precision NOT NULL DEFAULT 0,quarantined bigint NOT NULL DEFAULT 0,archive_lag_seconds double precision NOT NULL DEFAULT 0,observed_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO get_pipeline_health(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS get_block_leases (
+ block_id uuid PRIMARY KEY REFERENCES get_blocks(id),owner text NOT NULL,generation bigint NOT NULL,expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS get_pipeline_members (
+ run_id uuid NOT NULL,member_id bigint NOT NULL,dataset_id uuid NOT NULL,domain_id bigint NOT NULL,
+ task_id bigint NOT NULL,state text NOT NULL DEFAULT 'new',attempts integer NOT NULL DEFAULT 0,
+ generation bigint NOT NULL DEFAULT 0,due_at timestamptz NOT NULL DEFAULT 'epoch',
+ PRIMARY KEY(run_id,member_id)
+);
+CREATE INDEX IF NOT EXISTS get_pipeline_member_task ON get_pipeline_members(task_id);
+CREATE TABLE IF NOT EXISTS get_pipeline_receipts (
+ run_id uuid NOT NULL,attempt_id uuid NOT NULL,task_id bigint NOT NULL,domain_id bigint NOT NULL,
+ owner text NOT NULL,generation bigint NOT NULL,payload_sha256 text NOT NULL,outcome text NOT NULL,
+ authoritative boolean NOT NULL,terminal boolean NOT NULL,received_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(run_id,attempt_id)
+);
+CREATE INDEX IF NOT EXISTS get_pipeline_receipt_identity ON get_pipeline_receipts(attempt_id);
+CREATE INDEX IF NOT EXISTS get_pipeline_receipt_received ON get_pipeline_receipts(received_at) INCLUDE(authoritative,terminal);
+CREATE INDEX IF NOT EXISTS get_pipeline_receipt_task ON get_pipeline_receipts(task_id,attempt_id);
+CREATE TABLE IF NOT EXISTS get_pipeline_run_profiles(run_id uuid PRIMARY KEY,policy jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS get_pipeline_inbox (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,partition integer NOT NULL CHECK(partition BETWEEN 0 AND 63),
+ run_id uuid NOT NULL,attempt_id uuid NOT NULL,task_id bigint NOT NULL,domain_id bigint NOT NULL,
+ host text NOT NULL,owner text NOT NULL,generation bigint NOT NULL,outcome text NOT NULL,terminal boolean NOT NULL,block_id uuid,
+ payload bytea,dataset_id uuid NOT NULL,protocol integer NOT NULL DEFAULT 2,received_at timestamptz NOT NULL DEFAULT now(),
+ state text NOT NULL DEFAULT 'ready',failures integer NOT NULL DEFAULT 0,error text,projected_at timestamptz,archive_id uuid,
+ UNIQUE(run_id,attempt_id)
+);
+ALTER TABLE get_pipeline_inbox SET (autovacuum_vacuum_scale_factor=0.02,autovacuum_analyze_scale_factor=0.02);
+CREATE INDEX IF NOT EXISTS get_pipeline_ready ON get_pipeline_inbox(partition,id) WHERE state='ready';
+CREATE INDEX IF NOT EXISTS get_pipeline_pending_archive ON get_pipeline_inbox(id) WHERE archive_id IS NULL AND payload IS NOT NULL;
+CREATE INDEX IF NOT EXISTS get_pipeline_quarantine ON get_pipeline_inbox(id) WHERE state='quarantined';
+CREATE INDEX IF NOT EXISTS get_pipeline_ready_age ON get_pipeline_inbox(received_at) WHERE state='ready';
+CREATE INDEX IF NOT EXISTS get_pipeline_received ON get_pipeline_inbox(received_at);
+CREATE INDEX IF NOT EXISTS get_pipeline_inbox_block ON get_pipeline_inbox(block_id,id);
+CREATE INDEX IF NOT EXISTS get_pipeline_inbox_run ON get_pipeline_inbox(run_id,id);
+CREATE INDEX IF NOT EXISTS get_pipeline_archive_rows ON get_pipeline_inbox(archive_id,id);
+CREATE TABLE IF NOT EXISTS get_pipeline_counts (
+ run_id uuid NOT NULL,partition integer NOT NULL,terminal bigint NOT NULL DEFAULT 0,responses bigint NOT NULL DEFAULT 0,
+ attempts bigint NOT NULL DEFAULT 0,temporary bigint NOT NULL DEFAULT 0,wp_added bigint NOT NULL DEFAULT 0,
+ verified bigint NOT NULL DEFAULT 0,probable bigint NOT NULL DEFAULT 0,
+ applied_terminal bigint NOT NULL DEFAULT 0,applied_responses bigint NOT NULL DEFAULT 0,applied_attempts bigint NOT NULL DEFAULT 0,
+ applied_temporary bigint NOT NULL DEFAULT 0,applied_wp bigint NOT NULL DEFAULT 0,applied_verified bigint NOT NULL DEFAULT 0,applied_probable bigint NOT NULL DEFAULT 0,
+ PRIMARY KEY(run_id,partition)
+);
+CREATE TABLE IF NOT EXISTS get_pipeline_plugin_counts (
+ run_id uuid NOT NULL,partition integer NOT NULL,slug text NOT NULL,sites bigint NOT NULL DEFAULT 0,matches bigint NOT NULL DEFAULT 0,
+ applied_sites bigint NOT NULL DEFAULT 0,applied_matches bigint NOT NULL DEFAULT 0,PRIMARY KEY(run_id,partition,slug)
+);
+CREATE TABLE IF NOT EXISTS get_pipeline_search_counts (
+ run_id uuid NOT NULL,partition integer NOT NULL,completed bigint NOT NULL DEFAULT 0,detected bigint NOT NULL DEFAULT 0,
+ not_detected bigint NOT NULL DEFAULT 0,inconclusive bigint NOT NULL DEFAULT 0,
+ applied_completed bigint NOT NULL DEFAULT 0,applied_detected bigint NOT NULL DEFAULT 0,applied_not_detected bigint NOT NULL DEFAULT 0,applied_inconclusive bigint NOT NULL DEFAULT 0,
+ PRIMARY KEY(run_id,partition)
+);
+CREATE TABLE IF NOT EXISTS get_pipeline_archives (
+ id uuid PRIMARY KEY,state text NOT NULL DEFAULT 'pending',receipt jsonb,metadata jsonb NOT NULL DEFAULT '{}',
+ error text,created_at timestamptz NOT NULL DEFAULT now(),verified_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS get_pipeline_archive_verified ON get_pipeline_archives(verified_at DESC);
+CREATE TABLE IF NOT EXISTS get_pipeline_closed_blocks (
+ block_id uuid PRIMARY KEY,run_id uuid NOT NULL,dataset_id uuid NOT NULL,after_cursor bigint NOT NULL,through_cursor bigint NOT NULL,
+ owner text NOT NULL,generation bigint NOT NULL,closed_at timestamptz NOT NULL DEFAULT now(),compacted_at timestamptz
+);

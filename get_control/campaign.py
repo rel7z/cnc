@@ -17,7 +17,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 from uuid import uuid4
-from . import blocks,commoncrawl,crtsh,ingest,wordpress_live,collection
+from . import blocks,commoncrawl,crtsh,ingest,wordpress_live,collection,pipeline
 from .domain import normalize
 
 SOURCE='https://data.commoncrawl.org/projects/hyperlinkgraph/cc-main-2026-sep-oct-nov/domain/cc-main-2026-sep-oct-nov-domain-vertices.txt.gz'
@@ -321,6 +321,7 @@ def discover(db):
 
 
 def cc_tick(db,reader):
+    if pipeline.enabled(db) and pipeline.admission_credit(db,Path('/var/lib/internet-map'))['reason'] in ('disk_soft','disk_hard'):return
     if target_gate(db) or not collecting_allowed(db) or (not db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0] and not capacity(db,'cc')) or not canary_ready(db):return
     state,canary,batch=db.execute('SELECT state,canary_size,batch_size FROM get_wp_campaign WHERE id=1').fetchone()
     if state!='running':return
@@ -351,6 +352,7 @@ def cc_tick(db,reader):
 
 
 def ct_tick(db,root,client=None):
+    if pipeline.enabled(db) and pipeline.admission_credit(db,Path('/var/lib/internet-map'))['reason'] in ('disk_soft','disk_hard'):return
     if target_gate(db) or not collecting_allowed(db) or (not db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0] and not capacity(db,'ct')) or not canary_ready(db):return
     if db.execute('SELECT state FROM get_wp_campaign WHERE id=1').fetchone()[0]!='running':return
     parent=db.execute('''SELECT p.dataset_id,p.cursor,p.active_dataset FROM get_wp_campaign_ct p

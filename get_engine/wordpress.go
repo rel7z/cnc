@@ -41,6 +41,42 @@ func newWordPressAnalyzer(ctx AnalysisContext) HTMLAnalyzer {
 	}
 	return &wordpressAnalyzer{target: ctx.Target, base: u, finalURL: u, finalOrigin: host, evidence: map[string]bool{}, collector: &pluginCollector{items: map[string]*PluginObservation{}}}
 }
+
+// Inventory campaigns explicitly omit the optional plugin branch.
+func newWordPressOnlyAnalyzer(ctx AnalysisContext) HTMLAnalyzer {
+	analyzer := newWordPressAnalyzer(ctx).(*wordpressAnalyzer)
+	analyzer.collector = nil
+	return analyzer
+}
+
+type selectedPluginAnalyzer struct {
+	HTMLAnalyzer
+	selected map[string]bool
+}
+
+func (s *selectedPluginAnalyzer) Finish(state AnalysisState) AnalyzerFinding {
+	finding := s.HTMLAnalyzer.Finish(state)
+	if finding.PluginScan != nil {
+		matches := []PluginObservation{}
+		for _, p := range finding.PluginScan.Plugins {
+			if s.selected[p.Slug] {
+				matches = append(matches, p)
+			}
+		}
+		finding.PluginScan.Plugins = matches
+	}
+	return finding
+}
+func selectedWordPressPlugins(slugs []string) AnalyzerFactory {
+	selected := map[string]bool{}
+	for _, slug := range slugs {
+		selected[slug] = true
+	}
+	return func(ctx AnalysisContext) HTMLAnalyzer {
+		return &selectedPluginAnalyzer{HTMLAnalyzer: newWordPressAnalyzer(ctx), selected: selected}
+	}
+}
+
 func (w *wordpressAnalyzer) Observe(token html.Token) {
 	isMeta := token.Data == "meta"
 	isLink := token.Data == "link"
@@ -90,7 +126,9 @@ func (w *wordpressAnalyzer) Observe(token html.Token) {
 			u = w.base.ResolveReference(u)
 			if originHost(u.Hostname()) == w.finalOrigin {
 				if w.finalOrigin == originHost(w.target) && samePluginOrigin(u, w.finalURL) {
-					w.collector.observe(u)
+					if w.collector != nil {
+						w.collector.observe(u)
+					}
 				}
 				path := strings.ToLower(u.Path)
 				if strings.Contains(path, "/wp-content/") {
@@ -126,7 +164,11 @@ func (w *wordpressAnalyzer) Finish(state AnalysisState) AnalyzerFinding {
 			scan.State = "cross_host"
 		}
 	}
-	w.collector.finish(scan)
+	if w.collector != nil {
+		w.collector.finish(scan)
+	} else {
+		scan = nil
+	}
 	for item := range w.evidence {
 		result.Evidence = append(result.Evidence, item)
 	}

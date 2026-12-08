@@ -146,7 +146,7 @@ def heartbeat(db,owner,leases,resources):
 OUTCOMES={'http_response','rate_limited','nxdomain','nodata','dns_temporary','timeout','transport','blocked','invalid','redirect_limit'}
 HEADERS={'Server','Content-Type','Content-Length','Location','Link','X-Powered-By','Retry-After'}
 
-def submit(db,owner,results):
+def prepare_results(results):
     if not isinstance(results,list) or not 1<=len(results)<=1024:raise ValueError('Expected 1..1024 results')
     seen=set();seen_tasks=set();prepared=[]
     for r in results:
@@ -177,6 +177,11 @@ def submit(db,owner,results):
         # Pre-serialize and hash outside the PostgreSQL transaction to minimize DB lock hold time.
         payload=json.dumps(r,sort_keys=True,separators=(',',':'))
         prepared.append((task_id,generation,attempt_id,outcome,payload,hashlib.sha256(payload.encode()).hexdigest()))
+    return prepared
+
+
+def submit(db,owner,results):
+    prepared=prepare_results(results)
     with db.transaction():
         db.execute('CREATE TEMP TABLE IF NOT EXISTS get_incoming(id bigint,generation bigint,attempt_id uuid,outcome text,payload jsonb,payload_sha256 text) ON COMMIT DELETE ROWS')
         with db.cursor() as c:

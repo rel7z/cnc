@@ -1,5 +1,7 @@
 """Dataset, run, workforce and batched GET APIs; no WordPress dependency."""
 import asyncio
+import concurrent.futures
+import functools
 from contextlib import suppress
 from datetime import datetime
 import hashlib
@@ -11,7 +13,7 @@ from collections import deque
 from pathlib import Path
 from uuid import UUID,uuid4
 from aiohttp import web
-from . import store,ingest,commoncrawl,deploy,acquisition,crtsh,ctbulk,s3_source,blocks,collection
+from . import store,ingest,commoncrawl,deploy,acquisition,crtsh,ctbulk,s3_source,blocks,collection,pipeline
 
 
 def json_response(data,status=200):return web.Response(text=json.dumps(data,default=str),status=status,content_type='application/json',headers={'Cache-Control':'no-store'})
@@ -34,25 +36,30 @@ class AsyncSnapshot:
         return value
 
 
-def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
+def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,lease_pool=None,ingest_url=None,control_pool=None,control_executor=None,lease_executor=None):
     if len(admin_key)<32:raise ValueError('Configure a private administrator key with at least 32 characters')
     root=Path(data_dir);root.mkdir(parents=True,exist_ok=True)
     storage=storage or ingest.Storage()
     work=asyncio.Event();jobs={};import_slots=asyncio.Semaphore(2)
-    stages={};producer_budgets={};queue_snapshot=AsyncSnapshot()
+    stages={};producer_budgets={};queue_snapshot=AsyncSnapshot();pipeline_snapshot=AsyncSnapshot()
     def sql(query,args=(),one=False):
-        with pool.connection() as db:
+        selected=control_pool if control_pool is not None else pool
+        with selected.connection() as db:
             db.row_factory=__import__('psycopg').rows.dict_row
             result=db.execute(query,args)
             return result.fetchone() if one else result.fetchall()
-    async def query(query,args=(),one=False):return await asyncio.to_thread(sql,query,args,one)
+    async def query(query,args=(),one=False):return await asyncio.get_running_loop().run_in_executor(control_executor,functools.partial(sql,query,args,one))
     def operation(fn,*args):
-        with pool.connection() as db:
+        selected=lease_pool if lease_pool is not None and fn in (blocks.claim,blocks.heartbeat,blocks.complete,store.claim,store.heartbeat) else pool
+        if fn is pipeline.status and control_pool is not None:selected=control_pool
+        with selected.connection() as db:
             db.row_factory=__import__('psycopg').rows.tuple_row
             return fn(db,*args)
     async def operate(fn,*args):
         started=time.perf_counter()
-        try:return await asyncio.to_thread(operation,fn,*args)
+        try:
+            executor=control_executor if fn is pipeline.status else lease_executor if fn in (blocks.claim,blocks.heartbeat,blocks.complete,store.claim,store.heartbeat) else None
+            return await asyncio.get_running_loop().run_in_executor(executor,functools.partial(operation,fn,*args))
         finally:
             entry=stages.setdefault(fn.__name__,{'calls':0,'total_ms':0,'samples':deque(maxlen=1024)})
             elapsed=(time.perf_counter()-started)*1000
@@ -63,13 +70,13 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
         supplied=request.headers.get('Authorization','')
         if not supplied.startswith('Bearer '):raise web.HTTPUnauthorized()
         token=supplied[7:]
-        if request.path.startswith('/api/v2/agent/'):
+        if request.path.startswith(('/api/v2/agent/','/api/v3/agent/')):
             worker=await query('SELECT id FROM get_workers WHERE token_hash=%s AND NOT revoked',(hashlib.sha256(token.encode()).hexdigest(),),True)
             if not worker:raise web.HTTPUnauthorized()
             request['worker']=worker['id']
         elif not hmac.compare_digest(token.encode(),admin_key.encode()):raise web.HTTPUnauthorized()
         if request.method=='POST' and request.path not in ('/api/v2/datasets/upload','/api/v2/artifacts/upload'):
-            max_json=12*1024*1024 if request.path.startswith('/api/v2/agent/') else 4*1024*1024
+            max_json=12*1024*1024 if request.path.startswith(('/api/v2/agent/','/api/v3/agent/')) else 4*1024*1024
             payload=bytearray()
             async for chunk in request.content.iter_chunked(65536):
                 payload.extend(chunk)
@@ -247,7 +254,7 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
 
     async def tune_worker(request):
         value=request['body'].get('max_concurrency')
-        if type(value) is not int or value not in (32,64,128,256,512,1024,2048,4096):raise ValueError('Unsupported concurrency ceiling')
+        if type(value) is not int or value not in (32,64,128,256,512,1024,2048,4096,8192):raise ValueError('Unsupported concurrency ceiling')
         row=await query('UPDATE get_workers SET tuning=%s::jsonb WHERE id=%s AND NOT revoked RETURNING id,tuning',(json.dumps({'max_concurrency':value}),request.match_info['id']),True)
         if not row:raise web.HTTPNotFound()
         return json_response(row)
@@ -257,6 +264,12 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
         return json_response({'revoked':True})
     async def agent(request):
         owner=request['worker'];action=request.match_info['action'];body=request['body']
+        if action in ('blocks-submit','submit') and ingest_url:
+            from aiohttp import ClientSession,ClientTimeout
+            async with ClientSession(timeout=ClientTimeout(total=30)) as session:
+                async with session.post(ingest_url+request.path,json=body,headers={'Authorization':request.headers['Authorization']}) as response:
+                    data=await response.read()
+                    return web.Response(body=data,status=response.status,headers={'Content-Type':'application/json','Cache-Control':'no-store',**({'Retry-After':response.headers['Retry-After']} if response.headers.get('Retry-After') else {})})
         if action=='collection-claim':
             return json_response({'job':await operate(collection.claim,owner)})
         if action=='collection-heartbeat':
@@ -264,11 +277,13 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
         if action=='collection-submit':
             return json_response(await operate(collection.submit,owner,body))
         if action=='blocks-claim':
-            return json_response({'block':await operate(blocks.claim,owner,body.get('known',[]))})
+            credit=await operate(pipeline.admission_credit,root) if await operate(pipeline.enabled,owner) else {'credit':4096,'reason':'legacy'}
+            return json_response({'block':await operate(blocks.claim,owner,body.get('known',[])) if credit['credit']>0 and credit['reason']!='disk_soft' else None,'admission':credit,'pipeline_version':3 if await operate(pipeline.enabled,owner) else 2})
         if action=='blocks-heartbeat':
             renewed=await operate(blocks.heartbeat,owner,body.get('leases',[]),body.get('resources',{}))
             tuning=await query('SELECT tuning FROM get_workers WHERE id=%s',(owner,),True)
-            return json_response({'renewed':renewed,'tuning':tuning['tuning']})
+            credit=await operate(pipeline.admission_credit,root) if await operate(pipeline.enabled,owner) else {'credit':4096,'reason':'legacy'}
+            return json_response({'renewed':renewed,'tuning':tuning['tuning'],'admission':credit,'pipeline_version':3 if await operate(pipeline.enabled,owner) else 2})
         if action=='blocks-submit':
             return json_response(await operate(blocks.submit,owner,body['block_id'],int(body['generation']),body['results']))
         if action=='blocks-complete':
@@ -299,7 +314,34 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
         rows=await query('''SELECT t.id,t.run_id,t.dataset_id,d.host,r.* FROM get_results r
             JOIN get_tasks t ON t.id=r.task_id JOIN get_domains d ON d.id=t.domain_id
             WHERE '''+where+' ORDER BY t.id LIMIT 101',tuple(params))
-        return json_response({'items':rows[:100],'has_more':len(rows)>100,'next_cursor':rows[99]['id'] if len(rows)>100 else None})
+        return json_response({'items':rows[:100],'has_more':len(rows)>100,'next_cursor':rows[99]['id'] if len(rows)>100 else None,'retention':{'hot_seconds':1800,'archive_endpoint':'/api/v2/result-archives'} if await operate(pipeline.enabled) else None})
+    async def result_archives(request):
+        after=request.query.get('before')
+        if after:
+            parsed=datetime.fromisoformat(after)
+            if parsed.tzinfo is None:raise ValueError('Archive cursor requires timezone')
+        rows=await query("SELECT id,state,metadata,receipt,error,created_at,verified_at FROM get_pipeline_archives WHERE (%s::timestamptz IS NULL OR created_at<%s::timestamptz) ORDER BY created_at DESC LIMIT 101",(after,after))
+        return json_response({'items':rows[:100],'has_more':len(rows)>100,'next_before':rows[99]['created_at'] if len(rows)>100 else None})
+    archive_slots=asyncio.Semaphore(2)
+    async def archive_download(request):
+        from s3_datasets import restore
+        import tempfile
+        row=await query("SELECT receipt FROM get_pipeline_archives WHERE id=%s AND state='verified'",(UUID(request.match_info['id']),),True)
+        if not row:raise web.HTTPNotFound()
+        async with archive_slots:
+            with tempfile.TemporaryDirectory(prefix='verified-results-',dir=root) as folder:
+                path=Path(folder)/'results.jsonl.gz'
+                await asyncio.to_thread(restore,row['receipt'],path)
+                response=web.StreamResponse(headers={'Content-Type':'application/gzip','Content-Disposition':'attachment; filename="results.jsonl.gz"'})
+                await response.prepare(request)
+                with path.open('rb') as stream:
+                    while chunk:=await asyncio.to_thread(stream.read,1024*1024):await response.write(chunk)
+                await response.write_eof();return response
+    async def replay_projection(request):
+        ids=request['body'].get('event_ids')
+        if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(type(x) is not int or x<1 for x in ids):raise ValueError('Choose1..1000 quarantined event IDs')
+        rows=await query("UPDATE get_pipeline_inbox SET state='ready',failures=0,error=NULL WHERE id=ANY(%s) AND state='quarantined' AND payload IS NOT NULL RETURNING id",(ids,))
+        return json_response({'requeued':[r['id'] for r in rows]})
     async def export(request):
         run=UUID(request.query['run']);kind=request.query.get('format','txt')
         if kind not in ('txt','csv'):raise ValueError('Invalid export format')
@@ -319,6 +361,12 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
                 else:writer.writerow([row['dataset_id'],row['host'],row['status_code'],row['outcome'],row['final_url'],row['timings'].get('total_ms'),row['cms'].get('verdict','unknown'),json.dumps(row['cms'].get('evidence',[]))])
             await response.write(text.getvalue().encode());cursor=rows[-1]['id']
         await response.write_eof();return response
+    async def health(request):
+        try:
+            await asyncio.wait_for(query('SELECT 1 AS ready',(),True),2)
+            return json_response({'status':'ready','checked_at':datetime.now().astimezone().isoformat()})
+        except Exception:
+            return json_response({'status':'unavailable','error':'Database control connection unavailable'},503)
     async def metrics(request):
         states=await queue_snapshot.get(lambda:query("""SELECT state,sum(count)::bigint AS count FROM (
             SELECT t.state,count(*) AS count FROM get_tasks t JOIN get_runs r ON r.id=t.run_id
@@ -329,7 +377,7 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
             coalesce(sum(http_responses),0)::bigint AS http_responses,
             coalesce(sum(temporary_attempts),0)::bigint AS retry_errors,NULL AS mean_total_ms
             FROM get_commit_seconds WHERE second>now()-interval '60 seconds'""",(),True)
-        return json_response({'task_states':states,'last_60_seconds':recent,'wordpress_live':await query('SELECT * FROM get_wordpress_live_progress WHERE id=1',(),True),'wordpress_campaign':await query('SELECT * FROM get_wp_campaign WHERE id=1',(),True),'wordpress_corpora':await query('SELECT c.*,r.state AS run_state,coalesce(p.persisted_terminal,0) AS completed FROM get_wp_campaign_corpora c LEFT JOIN get_runs r ON r.id=c.run_id LEFT JOIN get_run_commits p ON p.run_id=c.run_id ORDER BY c.id DESC LIMIT 3'),'collection_workers':await query("SELECT owner,kind,state,count(*) AS sources,max(updated_at) AS updated_at FROM get_collection_jobs WHERE state='leased' AND expires_at>now() GROUP BY owner,kind,state"),'collection_mode':await query('SELECT enabled FROM get_collection_config WHERE id=1',(),True),'wordpress_backup':await query('SELECT source_id,mode,state,domains,bytes,receipt,error,last_success_at,updated_at FROM get_wordpress_backup WHERE id=1',(),True),'control_stages':{k:{'calls':v['calls'],'total_ms':v['total_ms'],'p95_ms':sorted(v['samples'])[int((len(v['samples'])-1)*.95)]} for k,v in stages.items()}})
+        return json_response({'task_states':states,'last_60_seconds':recent,'pipeline':await pipeline_snapshot.get(lambda:operate(pipeline.status)),'wordpress_live':await query('SELECT * FROM get_wordpress_live_progress WHERE id=1',(),True),'wordpress_campaign':await query('SELECT * FROM get_wp_campaign WHERE id=1',(),True),'wordpress_corpora':await query('SELECT c.*,r.state AS run_state,coalesce(p.persisted_terminal,0) AS completed,coalesce((SELECT sum(b.completed_count) FROM get_blocks b WHERE b.run_id=c.run_id),0) AS durable_completed FROM get_wp_campaign_corpora c LEFT JOIN get_runs r ON r.id=c.run_id LEFT JOIN get_run_commits p ON p.run_id=c.run_id ORDER BY c.id DESC LIMIT 3'),'collection_workers':await query("SELECT owner,kind,state,count(*) AS sources,max(updated_at) AS updated_at FROM get_collection_jobs WHERE state='leased' AND expires_at>now() GROUP BY owner,kind,state"),'collection_mode':await query('SELECT enabled FROM get_collection_config WHERE id=1',(),True),'wordpress_backup':await query('SELECT source_id,mode,state,domains,bytes,receipt,error,last_success_at,updated_at FROM get_wordpress_backup WHERE id=1',(),True),'control_stages':{k:{'calls':v['calls'],'total_ms':v['total_ms'],'p95_ms':sorted(v['samples'])[int((len(v['samples'])-1)*.95)]} for k,v in stages.items()}})
 
     async def run_metrics(request):
         ident=UUID(request.match_info['id'])
@@ -386,7 +434,7 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
         ('GET','/api/v2/datasets/s3',aws_datasets),('POST','/api/v2/datasets/s3',import_aws_dataset),
         ('GET','/api/v2/runs/{id}/metrics',run_metrics),('GET','/api/v2/runs',runs),('POST','/api/v2/runs',runs),('POST','/api/v2/runs/{id}/control',control_run),
         ('GET','/api/v2/workers',workers),('POST','/api/v2/workers',workers),('POST','/api/v2/workers/{id}/revoke',revoke),('POST','/api/v2/workers/{id}/tuning',tune_worker),
-        ('POST','/api/v2/agent/{action}',agent),('GET','/api/v2/results',results),('GET','/api/v2/results/export',export),('GET','/api/v2/metrics',metrics)]:
+        ('POST','/api/v3/agent/{action}',agent),('POST','/api/v2/agent/{action}',agent),('GET','/api/v2/result-archives',result_archives),('GET','/api/v2/result-archives/{id}/download',archive_download),('POST','/api/v2/pipeline/replay',replay_projection),('GET','/api/v2/results',results),('GET','/api/v2/results/export',export),('GET','/api/v2/health',health),('GET','/api/v2/metrics',metrics)]:
         app.router.add_route(method,path,handler)
     from .snapshots import attach
     attach(app,pool,root,storage)
@@ -407,12 +455,12 @@ def main():
     args=parser.parse_args()
     pool_max=int(os.environ.get('GET_DB_POOL_MAX',str(max(4,min(32,(os.cpu_count() or 2)*2)))))
     if not 4<=pool_max<=64:raise ValueError('GET_DB_POOL_MAX must be 4..64')
-    with ConnectionPool(os.environ['GET_DATABASE_URL'],min_size=4,max_size=pool_max,kwargs={'autocommit':True}) as pool:
+    with ConnectionPool(os.environ['GET_DATABASE_URL'],min_size=2,max_size=pool_max,kwargs={'autocommit':True}) as pool, ConnectionPool(os.environ['GET_DATABASE_URL'],min_size=2,max_size=4,kwargs={'autocommit':True}) as leases, ConnectionPool(os.environ['GET_DATABASE_URL'],min_size=1,max_size=4,kwargs={'autocommit':True}) as control, concurrent.futures.ThreadPoolExecutor(max_workers=6,thread_name_prefix='control-query') as control_threads, concurrent.futures.ThreadPoolExecutor(max_workers=6,thread_name_prefix='lease-operation') as lease_threads:
         pool.wait()
         if args.init:
             from .schema import initialize
             with pool.connection() as db:initialize(db)
-        app=application(pool,args.data_dir,os.environ['INTERNET_MAP_V2_KEY'],ingest.Storage(os.environ.get('GET_DATASET_STORAGE','s3')),schema_initialized=args.init)
+        app=application(pool,args.data_dir,os.environ['INTERNET_MAP_V2_KEY'],ingest.Storage(os.environ.get('GET_DATASET_STORAGE','s3')),schema_initialized=args.init,lease_pool=leases,ingest_url=os.environ.get('GET_INGEST_URL'),control_pool=control,control_executor=control_threads,lease_executor=lease_threads)
         web.run_app(app,host=args.host or ['127.0.0.1'],port=args.port,access_log=None)
 
 

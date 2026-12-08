@@ -6,9 +6,9 @@ Wants=network-online.target
 Type=exec
 User=internet-map
 WorkingDirectory=/opt/internet-map
-Environment=GET_INITIAL_CONCURRENCY=256 GET_MAX_CONCURRENCY=2048 GET_PREFETCH=4096 GOMEMLIMIT=640MiB
+Environment=GET_INITIAL_CONCURRENCY=8192 GET_MAX_CONCURRENCY=8192 GET_PREFETCH=8192 GET_ADAPTIVE=false GOMEMLIMIT=4GiB
 EnvironmentFile=/etc/internet-map/get-agent.env
-ExecStart=/opt/internet-map/bin/get-agent -controller ${GET_CONTROLLER_URL} -spool /var/lib/internet-map-get/results.bolt -concurrency ${GET_INITIAL_CONCURRENCY} -max-concurrency ${GET_MAX_CONCURRENCY} -prefetch ${GET_PREFETCH}
+ExecStart=/opt/internet-map/bin/get-agent -controller ${GET_CONTROLLER_URL} -spool /var/lib/internet-map-get/results.bolt -concurrency ${GET_INITIAL_CONCURRENCY} -max-concurrency ${GET_MAX_CONCURRENCY} -prefetch ${GET_PREFETCH} -adaptive=${GET_ADAPTIVE}
 Restart=always
 RestartSec=2
 TimeoutStopSec=30
@@ -16,8 +16,8 @@ StateDirectory=internet-map-get
 StateDirectoryMode=0700
 Nice=5
 CPUWeight=60
-MemoryHigh=768M
-MemoryMax=1024M
+MemoryHigh=5G
+MemoryMax=6G
 UMask=0077
 LimitNOFILE=131072
 NoNewPrivileges=true

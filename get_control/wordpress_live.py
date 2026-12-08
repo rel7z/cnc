@@ -30,9 +30,9 @@ PREDICATE="""r.outcome='http_response' AND r.status_code BETWEEN 200 AND 299
  AND regexp_replace(lower(substring(r.final_url FROM '^https?://([^/:?#]+)')),'^www\\.','')=regexp_replace(d.host,'^www\\.','')"""
 
 
-def save(db,select,args=()):
+def save(db,select,args=(),deferred=False):
     batch=uuid4()
-    db.execute('''WITH candidates AS MATERIALIZED ('''+select+'''), latest AS (
+    statement='''WITH candidates AS MATERIALIZED ('''+select+'''), latest AS (
         SELECT DISTINCT ON(host) host,min(observed_at) OVER(PARTITION BY host) AS first_seen,
             observed_at AS last_seen,status_code,origin FROM candidates ORDER BY host,observed_at DESC
     ), saved AS (
@@ -44,7 +44,9 @@ def save(db,select,args=()):
             origin=CASE WHEN excluded.last_seen>=get_wordpress_live.last_seen THEN excluded.origin ELSE get_wordpress_live.origin END,
             status_code=CASE WHEN excluded.last_seen>=get_wordpress_live.last_seen THEN excluded.status_code ELSE get_wordpress_live.status_code END
         RETURNING birth_batch=%s::uuid AS fresh
-    ) UPDATE get_wordpress_live_progress SET unique_hosts=unique_hosts+(SELECT count(*) FROM saved WHERE fresh),
+    ) '''
+    if deferred:return db.execute(statement+'SELECT count(*) FROM saved WHERE fresh',tuple(args)+(batch,batch)).fetchone()[0]
+    db.execute(statement+'''UPDATE get_wordpress_live_progress SET unique_hosts=unique_hosts+(SELECT count(*) FROM saved WHERE fresh),
         updated_at=now() WHERE id=1''',tuple(args)+(batch,batch))
 
 

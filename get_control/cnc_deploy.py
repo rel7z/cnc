@@ -166,7 +166,9 @@ def install(stage,archive):
     if not unit.exists() or unit.read_text()!=config['unit']:
         unit.write_text(config['unit']);Path('/etc/internet-map/get-agent-restart-required').touch(mode=0o600)
     env=Path('/etc/internet-map/get-agent.env');lines=env.read_text().splitlines() if env.exists() else []
-    lines=[line for line in lines if not line.startswith(('GET_WORKER_TOKEN=','GET_CONTROLLER_URL='))]
+    profile={'GET_INITIAL_CONCURRENCY':'8192','GET_MAX_CONCURRENCY':'8192','GET_PREFETCH':'8192','GET_ADAPTIVE':'false','GOMEMLIMIT':'4GiB'}
+    lines=[line for line in lines if not line.startswith(('GET_WORKER_TOKEN=','GET_CONTROLLER_URL=',*[key+'=' for key in profile]))]
+    lines += [key+'='+value for key,value in profile.items()]
     env.write_text('\n'.join(lines+['GET_WORKER_TOKEN='+config['token'],'GET_CONTROLLER_URL='+config['controller']])+'\n');env.chmod(0o600)
     subprocess.run(['systemctl','daemon-reload'],check=True)
     subprocess.run(['systemctl','enable','internet-map-get-agent'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

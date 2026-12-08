@@ -1,0 +1,23 @@
+[Unit]
+Description=Internet Map verified compressed GET result archive and retention
+After=network-online.target postgresql.service
+[Service]
+User=internet-map
+WorkingDirectory=/opt/internet-map
+EnvironmentFile=/etc/internet-map/control.env
+EnvironmentFile=-/etc/internet-map/wordpress-backup.env
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.result_archive
+Restart=always
+RestartSec=5
+MemoryHigh=192M
+MemoryMax=384M
+Nice=15
+CPUQuota=50%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/internet-map
+UMask=0077
+[Install]
+WantedBy=multi-user.target
