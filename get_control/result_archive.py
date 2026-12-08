@@ -138,6 +138,9 @@ def main():
             try:
                 result=archive(db,args.directory);cleanup(db)
                 if result['state']=='idle':time.sleep(5)
+            except (psycopg.OperationalError,psycopg.InterfaceError):
+                logging.exception('Database session lost; supervisor will reconnect')
+                raise
             except Exception:logging.exception('Archive retained for verified retry');time.sleep(5)
 
 

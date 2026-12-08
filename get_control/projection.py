@@ -197,6 +197,9 @@ def main():
                 more=step(db,args.worker,args.workers)
                 if args.worker==0 and time.monotonic()-last>=1:aggregate(db);last=time.monotonic()
                 if not more:time.sleep(.25)
+            except (psycopg.OperationalError,psycopg.InterfaceError):
+                logging.exception('Database session lost; supervisor will reconnect')
+                raise
             except Exception:logging.exception('Projection consumer will retry');time.sleep(1)
 
 

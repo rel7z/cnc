@@ -13,7 +13,7 @@ for path in stage.rglob('*'):
  if not path.is_symlink():path.chmod(0o755 if path.is_dir() else 0o644)
 env=dict(os.environ,PATH=str(root/'go-runtime/go/bin')+':'+os.environ['PATH'],GOMAXPROCS='2',GOFLAGS='-p=2',CGO_ENABLED='0',GOCACHE=str(root/'build-cache/cache'),PYTHONPATH=str(stage)+':'+str(stage/'tests'),GET_TEST_DSN='dbname=get_wp_validation user=internet-map host=/var/run/postgresql')
 with (stage/'validation.log').open('w') as log:
- for pattern in ['test_pipeline.py','test_control_isolation.py','test_blocks.py','test_get_v2.py','test_wordpress_live.py','test_cnc_deploy.py']:
+ for pattern in ['test_service_reconnect.py','test_pipeline.py','test_control_isolation.py','test_blocks.py','test_get_v2.py','test_wordpress_live.py','test_cnc_deploy.py']:
   if not (stage/'tests'/pattern).is_file():raise RuntimeError('Required regression test missing: '+pattern)
   subprocess.run(['runuser','-u','internet-map','--preserve-environment','--',root/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p',pattern,'-q'],cwd=stage,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
  subprocess.run(['go','test','./...'],cwd=stage/'get_engine',env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
