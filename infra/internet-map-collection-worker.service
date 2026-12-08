@@ -1,0 +1,26 @@
+[Unit]
+Description=Internet Map source collection on CNC worker
+After=network-online.target internet-map-get-agent.service
+Wants=network-online.target
+[Service]
+User=internet-map
+WorkingDirectory=/opt/internet-map/collection
+EnvironmentFile=/etc/internet-map/get-agent.env
+Environment=PYTHONPATH=/opt/internet-map/collection/deps
+ExecStart=/usr/bin/python3 -m get_control.collection_worker
+Restart=always
+RestartSec=3
+StateDirectory=internet-map-collection
+StateDirectoryMode=0700
+Nice=15
+CPUWeight=20
+CPUQuota=100%
+MemoryHigh=768M
+MemoryMax=1024M
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+[Install]
+WantedBy=multi-user.target

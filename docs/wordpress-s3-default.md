@@ -1,0 +1,15 @@
+# Default WordPress persistence and S3 backup
+
+Successful public homepage GET + strong WordPress evidence + matching target hostname → strict PostgreSQL inventory deduplicated by canonical host → automatic verified S3 gzip backup. HTTP/HTTPS and leading www share a canonical host. One actually observed successful origin is exported per host. Candidate domains are not included merely because they came from Common Crawl or CT.
+
+The S3 task runs in its own systemd oneshot/timer, not in GET result handling. `internet-map-wordpress-backup.timer` starts after boot and checks every five minutes after completion. The campaign enable helper and controller installer enable it by default. Candidate dataset storage can remain local; this default applies specifically to the strict WordPress result inventory.
+
+`get_control.wordpress_backup` makes a consistent, bounded-memory repeatable-read snapshot into `wordpress-all-time.txt.gz`. It uses the existing content-addressed S3 uploader with SHA256 metadata and read-back manifest checks, then restores the S3 object to a separate temporary file and verifies its entire hash. Only then does it publish its latest manifest and mark the database backup row ready. Failed snapshots retain immutable pending metadata/file for retry; workers continue independently. Identical content is not uploaded again. A zero-host database waits and never publishes a fake WordPress backup.
+
+Bucket defaults to `remotionlambda-datasets-web`, region `us-east-2`. Dataset objects remain under `internet-map/datasets/<sha256>/wordpress-all-time.txt.gz`, compatible with the existing S3 dataset importer. Latest metadata is under `internet-map/wordpress/all-time/<source_id>/latest.json`; source_id persists in the DB and prevents a new empty deployment overwriting another deployment's all-time pointer. Previous content-addressed snapshots remain available.
+
+The dedicated `/etc/internet-map/wordpress-backup.env` contains storage credentials and region, root-owned0600. It is read by systemd and is never committed or returned by the API. The service runs as internet-map, uses the existing peer DB DSN, bounded memory and low CPU priority. No credential values belong in CLI arguments or logs.
+
+Authenticated `/api/v2/metrics` includes `wordpress_backup` mode, state, domains, compressed bytes, receipt, sanitized error and last-success timestamp. Waiting/failed states do not claim a cloud backup. Use the receipt for download and complete hash verification when restoring. A separate small storage-check JSON records successful bucket read/write testing and explicitly is not a WordPress dataset.
+
+On2026-12-08 the default was installed/enabled on the CNC controller. Bucket read/write was verified from that server without printing credentials. Tests in isolated PostgreSQL cover empty waiting, strict snapshot content, unchanged-content skip, failed-upload retry without regeneration, and corrupted-cloud-restore rejection. The current 50m candidate collection remains separate from the WordPress result count; no claim of backing up old unavailable controller data or reaching10mWP is made.

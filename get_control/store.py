@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 import hashlib
 import json
 import math
-from . import plugins,plugin_search
+from . import plugins,plugin_search,wordpress_live
 
 
 def create_run(db,name,datasets,worker_ids=None,ranges=None,follow_import=False,plugin_slugs=None):
@@ -217,6 +217,7 @@ def submit(db,owner,results):
                 AND i.payload->>'final_url'~'^https?://'
             ORDER BY origin ON CONFLICT DO NOTHING""",(owner,))
         if any(r.get('plugin_scan') is not None for r in results):plugins.record(db,owner)
+        wordpress_live.record(db,owner)
         plugin_search.record(db,owner)
         db.execute("""WITH updated AS (
             UPDATE get_tasks t SET

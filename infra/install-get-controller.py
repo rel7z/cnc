@@ -103,12 +103,13 @@ def ensure_cnc_api(stage):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--standalone',action='store_true',help='Install without CNC integration; use local agents')
     parser.add_argument('--archive',type=Path,required=True);parser.add_argument('--sha256',required=True)
     args=parser.parse_args()
     if os.geteuid()!=0:raise RuntimeError('Run controller installation as root')
     with args.archive.open('rb') as source:
         if hashlib.file_digest(source,'sha256').hexdigest()!=args.sha256:raise RuntimeError('Release archive checksum mismatch')
-    before=snapshot_cnc();ROOT.mkdir(parents=True,exist_ok=True)
+    before={} if args.standalone else snapshot_cnc();ROOT.mkdir(parents=True,exist_ok=True)
     missing=[]
     for package in ['python3-venv','postgresql','ca-certificates']:
         result=subprocess.run(['dpkg-query','-W','-f=${Status}',package],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
@@ -125,7 +126,7 @@ def main():
         runtimes()
         venv=ROOT/'venv'
         if not (venv/'bin/python').exists():run(['python3','-m','venv',venv])
-        run([venv/'bin/pip','install','aiohttp>=3.10,<4','psycopg[binary,pool]>=3.2,<4','boto3>=1.35,<2','cryptography>=44,<50'])
+        run([venv/'bin/pip','install','aiohttp>=3.10,<4','psycopg[binary,pool]>=3.2,<4','boto3>=1.35,<2','cryptography>=44,<50','duckdb>=1.2,<2'])
         env=dict(os.environ,CGO_ENABLED='0',GOMAXPROCS='2',GOPATH=str(ROOT/'build-cache/go'),GOCACHE=str(ROOT/'build-cache/cache'))
         run([ROOT/'go-runtime/go/bin/go','test','-p','2','./...'],cwd=stage/'get_engine',env=env)
         run([ROOT/'go-runtime/go/bin/go','build','-p','2','-mod=readonly','-ldflags=-s -w','-o',stage/'get-agent','.'],cwd=stage/'get_engine',env=env)
@@ -133,9 +134,9 @@ def main():
         run([ROOT/'runtime/bin/npm','ci','--ignore-scripts'],cwd=stage/'web',env=env)
         run([ROOT/'runtime/bin/npm','run','build'],cwd=stage/'web',env=env)
         (stage/'READY').write_text(args.sha256+'\n')
-    cnc_api_updated=ensure_cnc_api(stage)
-    after_api=snapshot_cnc()
-    if any(before[u]!=after_api[u] for u in ('cnc-processor','cnc-ui')):raise RuntimeError('CNC processor/UI changed during API upgrade')
+    cnc_api_updated=False if args.standalone else ensure_cnc_api(stage)
+    after_api={} if args.standalone else snapshot_cnc()
+    if any(before.get(u)!=after_api.get(u) for u in ('cnc-processor','cnc-ui')):raise RuntimeError('CNC processor/UI changed during API upgrade')
     before=after_api
     services=['internet-map-get-control','internet-map-get-ui','internet-map-deploy']
     old={};switched=[]
@@ -161,13 +162,18 @@ def main():
         run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p','test_cnc_deploy.py','-q'],cwd=ROOT,env=test_env)
         run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p','test_crtsh.py','-q'],cwd=ROOT,env=test_env)
         run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p','test_ctbulk.py','-q'],cwd=ROOT,env=test_env)
-        for pattern in ['test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py']:
+        for pattern in ['test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py']:
             run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p',pattern,'-q'],cwd=ROOT,env=test_env)
         run(['systemctl','daemon-reload'])
         run(['systemctl','enable','--now','internet-map-get-control','internet-map-get-ui'])
+        for unit in ['internet-map-wordpress-backup.service','internet-map-wordpress-backup.timer']:
+            shutil.copy2(ROOT/'infra'/unit,Path('/etc/systemd/system')/unit)
+        run(['systemctl','daemon-reload'])
+        run(['systemctl','enable','--now','internet-map-wordpress-backup.timer'])
+        if args.standalone:run(['python3',ROOT/'infra/setup-local-agent.py'])
         if Path('/etc/internet-map/deploy-fleet.json').exists():run(['systemctl','start','internet-map-deploy'])
         # Export remains opt-in until its output directory has been reviewed.
-        if before!=snapshot_cnc():raise RuntimeError('CNC service baseline changed during install')
+        if not args.standalone and before!=snapshot_cnc():raise RuntimeError('CNC service baseline changed during install')
         receipt={'release':args.sha256,'controller_installed':True,'cnc_baseline_preserved':True,'cnc_api_updated':cnc_api_updated,'artifact':str(ROOT/'bin/get-agent'),'installed_at':time.time()}
         (stage/'receipt.json').write_text(json.dumps(receipt,indent=2));print(json.dumps(receipt),flush=True)
     except BaseException:

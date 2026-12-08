@@ -29,7 +29,10 @@ def records(path,kind,column):
         elif kind=='commoncrawl_vertices':
             for line in stream:
                 fields=line.rstrip('\r\n').split('\t')
-                yield '.'.join(reversed(fields[1].rstrip('.').split('.'))) if len(fields)==2 and fields[0].isdigit() else ''
+                # Domain-level releases may include a third num_hosts column.
+                valid=len(fields) in (2,3) and fields[0].isascii() and fields[0].isdigit()
+                if len(fields)==3:valid=valid and fields[2].isascii() and fields[2].isdigit()
+                yield '.'.join(reversed(fields[1].rstrip('.').split('.'))) if valid else ''
         else:
             for line in stream:
                 if line.strip():yield line.strip()

@@ -9,7 +9,7 @@ WorkingDirectory=/opt/internet-map
 Environment=GET_INITIAL_CONCURRENCY=256 GET_MAX_CONCURRENCY=2048 GET_PREFETCH=4096 GOMEMLIMIT=640MiB
 EnvironmentFile=/etc/internet-map/get-agent.env
 ExecStart=/opt/internet-map/bin/get-agent -controller ${GET_CONTROLLER_URL} -spool /var/lib/internet-map-get/results.bolt -concurrency ${GET_INITIAL_CONCURRENCY} -max-concurrency ${GET_MAX_CONCURRENCY} -prefetch ${GET_PREFETCH}
-Restart=on-failure
+Restart=always
 RestartSec=2
 TimeoutStopSec=30
 StateDirectory=internet-map-get

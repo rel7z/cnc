@@ -28,6 +28,12 @@ class CatalogTests(unittest.TestCase):
             path=Path(folder)/'cc-domain-vertices.txt.gz'
             with gzip.open(path,'wt') as stream:stream.write('1\torg.example\n2\tcom.example.www\nbad\n')
             self.assertEqual(list(records(path,'commoncrawl_vertices',None)),['example.org','www.example.com',''])
+    def test_official_three_column_vertices_and_malformed_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'cc-domain-vertices.txt.gz'
+            with gzip.open(path,'wt') as stream:
+                stream.write('0\tcom.example\t12\n1\torg.example\t1\n2\tnet.example\tinvalid\n3\tcom.example\t2\textra\n')
+            self.assertEqual(list(records(path,'commoncrawl_vertices',None)),['example.com','example.org','',''])
     def test_key_boundary(self):
         for key in ['other/'+'a'*64+'/x.txt',s3_source.PREFIX+'a'*64+'/../x.txt',s3_source.PREFIX+'a'*64+'/x.json']:
             with self.assertRaises(ValueError):s3_source.key_format(key)
@@ -46,7 +52,7 @@ class RegistrationTests(unittest.TestCase):
                 self.assertFalse(first['existing'])
                 self.assertEqual(s3_source.register(db,receipt['key'],s3=s3)['id'],first['id'])
                 s3_source.finish(db,first['id'],folder,s3)
-                self.assertEqual(db.execute('SELECT state,unique_domains,invalid_rows FROM get_datasets').fetchone(),('ready',2,1))
+                self.assertEqual(db.execute('SELECT state,unique_domains,invalid_rows FROM get_datasets WHERE id=%s',(first['id'],)).fetchone(),('ready',2,1))
                 self.assertEqual(db.execute('SELECT count(*) FROM get_runs').fetchone()[0],0)
                 s3_source.finish(db,first['id'],folder,s3)
                 self.assertEqual(db.execute('SELECT count(*) FROM get_domains').fetchone()[0],2)

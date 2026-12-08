@@ -117,7 +117,7 @@ def attach(app,pool,root,storage):
         if not path.is_file() or path.is_symlink():raise web.HTTPNotFound()
         return web.FileResponse(path,headers={'Content-Type':'application/gzip','Content-Encoding':'identity','Content-Disposition':f'attachment; filename="wordpress-verified-{ident}.txt.gz"','Cache-Control':'no-store'})
     async def lifecycle(app):
-        await asyncio.to_thread(operation,lambda db:db.execute(SCHEMA))
+        if not app.get('schema_initialized',False):await asyncio.to_thread(operation,lambda db:db.execute(SCHEMA))
         rows=await asyncio.to_thread(operation,lambda db:db.execute("SELECT id FROM get_snapshots WHERE state IN ('queued','running')").fetchall())
         for (ident,) in rows:enqueue(str(ident))
         yield

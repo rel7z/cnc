@@ -208,3 +208,84 @@ CREATE TABLE IF NOT EXISTS get_plugin_search_progress (
 CREATE TABLE IF NOT EXISTS get_plugin_search_counts (
  run_id uuid NOT NULL REFERENCES get_runs(id),slug text NOT NULL,domains bigint NOT NULL DEFAULT 0,PRIMARY KEY(run_id,slug)
 );
+
+-- Strict successful-homepage WordPress host inventory (separate from legacy origins).
+
+CREATE TABLE IF NOT EXISTS get_wordpress_live (
+ host text PRIMARY KEY,first_seen timestamptz NOT NULL,last_seen timestamptz NOT NULL,
+ status_code integer NOT NULL CHECK(status_code BETWEEN 200 AND 299),origin text NOT NULL,birth_batch uuid NOT NULL
+);
+ALTER TABLE get_wordpress_live ADD COLUMN IF NOT EXISTS origin text;
+CREATE TABLE IF NOT EXISTS get_wordpress_live_progress (
+ id integer PRIMARY KEY CHECK(id=1),unique_hosts bigint NOT NULL DEFAULT 0,
+ backfill_cursor bigint NOT NULL DEFAULT 0,backfill_complete boolean NOT NULL DEFAULT false,
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO get_wordpress_live_progress(id) VALUES (1) ON CONFLICT DO NOTHING;
+
+-- Durable standalone WordPress campaign scheduler.
+
+CREATE TABLE IF NOT EXISTS get_wp_campaign (
+ id integer PRIMARY KEY CHECK(id=1),target bigint NOT NULL,state text NOT NULL DEFAULT 'running',
+ worker text NOT NULL,canary_size integer NOT NULL DEFAULT 1000,batch_size integer NOT NULL DEFAULT 50000,
+ error text,next_discovery timestamptz NOT NULL DEFAULT 'epoch',updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE get_wp_campaign ADD COLUMN IF NOT EXISTS collect_before_scan bigint NOT NULL DEFAULT 0;
+ALTER TABLE get_wp_campaign ADD COLUMN IF NOT EXISTS collected_hosts bigint NOT NULL DEFAULT 0;
+ALTER TABLE get_wp_campaign ADD COLUMN IF NOT EXISTS collected_initialized boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS get_wp_campaign_sources (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,url text NOT NULL UNIQUE,kind text NOT NULL,
+ cursor bigint NOT NULL DEFAULT 0,exhausted boolean NOT NULL DEFAULT false,retry_at timestamptz NOT NULL DEFAULT 'epoch',
+ error text,sha256 text,created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS get_wp_campaign_batches (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,kind text NOT NULL,source_id bigint REFERENCES get_wp_campaign_sources(id),
+ dataset_id uuid NOT NULL UNIQUE REFERENCES get_datasets(id),run_id uuid UNIQUE REFERENCES get_runs(id),
+ parent_dataset uuid REFERENCES get_datasets(id),seed_after bigint,seed_through bigint,has_more boolean,
+ error text,retry_at timestamptz NOT NULL DEFAULT 'epoch',created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE get_wp_campaign_batches ADD COLUMN IF NOT EXISTS prepared boolean NOT NULL DEFAULT false;
+UPDATE get_wp_campaign_batches SET prepared=true WHERE NOT prepared AND (kind='cc' OR run_id IS NOT NULL);
+CREATE INDEX IF NOT EXISTS get_wp_campaign_source_history ON get_wp_campaign_batches(source_id,id DESC);
+CREATE TABLE IF NOT EXISTS get_wp_campaign_claims (
+ domain_id bigint PRIMARY KEY REFERENCES get_domains(id),dataset_id uuid NOT NULL REFERENCES get_datasets(id)
+);
+CREATE INDEX IF NOT EXISTS get_wp_campaign_claim_owner ON get_wp_campaign_claims(dataset_id,domain_id);
+CREATE TABLE IF NOT EXISTS get_wp_campaign_ct (
+ dataset_id uuid PRIMARY KEY REFERENCES get_datasets(id),cursor bigint NOT NULL DEFAULT 0,exhausted boolean NOT NULL DEFAULT false,
+ active_dataset uuid REFERENCES get_datasets(id)
+);
+CREATE TABLE IF NOT EXISTS get_wp_campaign_corpora (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,dataset_id uuid NOT NULL UNIQUE REFERENCES get_datasets(id),
+ run_id uuid UNIQUE REFERENCES get_runs(id),target bigint NOT NULL,hosts bigint NOT NULL DEFAULT 0,
+ state text NOT NULL DEFAULT 'collecting',created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE get_wp_campaign_claims ADD COLUMN IF NOT EXISTS corpus_id bigint REFERENCES get_wp_campaign_corpora(id);
+CREATE INDEX IF NOT EXISTS get_wp_campaign_unassigned ON get_wp_campaign_claims(dataset_id,domain_id) WHERE corpus_id IS NULL;
+ALTER TABLE get_wp_campaign_batches ADD COLUMN IF NOT EXISTS corpus_merged boolean NOT NULL DEFAULT false;
+
+-- Default asynchronous S3 backup of strict deduplicated WordPress results.
+
+CREATE TABLE IF NOT EXISTS get_wordpress_backup (
+ id integer PRIMARY KEY CHECK(id=1),source_id uuid NOT NULL DEFAULT gen_random_uuid(),
+ mode text NOT NULL DEFAULT 's3',state text NOT NULL DEFAULT 'waiting',domains bigint NOT NULL DEFAULT 0,
+ bytes bigint NOT NULL DEFAULT 0,sha256 text,receipt jsonb NOT NULL DEFAULT '{}',pending jsonb,
+ error text,last_success_at timestamptz,updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO get_wordpress_backup(id) VALUES (1) ON CONFLICT DO NOTHING;
+
+
+CREATE TABLE IF NOT EXISTS get_collection_config (
+ id integer PRIMARY KEY CHECK(id=1),enabled boolean NOT NULL DEFAULT false
+);
+INSERT INTO get_collection_config(id) VALUES (1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS get_collection_jobs (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('parquet','crtsh')),
+ source_id bigint UNIQUE REFERENCES get_wp_campaign_sources(id),seed text,
+ state text NOT NULL DEFAULT 'ready',owner text REFERENCES get_workers(id),generation bigint NOT NULL DEFAULT 0,
+ expires_at timestamptz NOT NULL DEFAULT 'epoch',retry_at timestamptz NOT NULL DEFAULT 'epoch',
+ result jsonb,error text,updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK((kind='parquet' AND source_id IS NOT NULL AND seed IS NULL) OR (kind='crtsh' AND source_id IS NULL AND seed IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS get_collection_ct_seed ON get_collection_jobs(seed) WHERE kind='crtsh';
+CREATE INDEX IF NOT EXISTS get_collection_pending ON get_collection_jobs(state,retry_at,id);

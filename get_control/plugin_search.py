@@ -218,7 +218,7 @@ def attach(app,pool):
                 except Exception:app.logger.exception('Cannot record dataset synchronization error')
                 await asyncio.sleep(5)
     async def lifecycle(app):
-        await asyncio.to_thread(operation,lambda db:db.execute(SCHEMA))
+        if not app.get('schema_initialized',False):await asyncio.to_thread(operation,lambda db:db.execute(SCHEMA))
         task=asyncio.create_task(sync_loop())
         yield
         task.cancel();await asyncio.gather(task,return_exceptions=True)

@@ -113,7 +113,7 @@ def package_paths(repo,cnc):
         for p in (repo/folder).iterdir():
             if p.suffix in ('.py','.go','.sql','.mod','.sum','.service','.timer'):include(p,str(p.relative_to(repo)))
     include(repo/'s3_datasets.py','s3_datasets.py')
-    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py']:include(repo/'tests'/name,'tests/'+name)
+    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py']:include(repo/'tests'/name,'tests/'+name)
     for base,dirs,names in os.walk(repo/'web'):
         dirs[:]=[d for d in dirs if not d.startswith('.') and d not in ('node_modules','archive','__pycache__') and not (Path(base)/d).is_symlink()]
         for name in names:
@@ -141,10 +141,10 @@ def package_paths(repo,cnc):
     return files
 
 
-def make_package(repo,cnc,destination):
+def make_package(repo,cnc,destination,standalone=False):
     files=package_paths(repo,cnc)
     if 'infra/install-get-controller.py' not in files:raise ManagerError('Installer source missing')
-    if 'cnc-source/cnc-api/rest_targeted.go' not in files:raise ManagerError('CNC targeted REST extension source missing')
+    if not standalone and 'cnc-source/cnc-api/rest_targeted.go' not in files:raise ManagerError('CNC targeted REST extension source missing')
     with destination.open('wb') as raw,gzip.GzipFile(filename='',fileobj=raw,mode='wb',mtime=0) as gz,tarfile.open(fileobj=gz,mode='w') as package:
         for name,path in sorted(files.items()):
             info=package.gettarinfo(str(path),arcname=name);info.uid=info.gid=0;info.uname=info.gname='';info.mode=0o644;info.mtime=0
@@ -186,7 +186,7 @@ print(json.dumps({'configured':True,'transport':'cnc-rest'}))
 def deploy(cfg,controller_only=False):
     repo=Path(cfg['repo']).expanduser();cnc=Path(cfg['cnc_repo']).expanduser()
     with tempfile.TemporaryDirectory(prefix='internet-map-release-') as temp:
-        archive=Path(temp)/'release.tar.gz';digest,count=make_package(repo,cnc,archive)
+        archive=Path(temp)/'release.tar.gz';digest,count=make_package(repo,None if cfg.get('standalone') else cnc,archive,standalone=cfg.get('standalone',False))
         target='/var/tmp/internet-map-'+digest[:20]+'.tar.gz'
         print('Uploading',count,'source files; release',digest[:20],flush=True)
         subprocess.run(['scp',*ssh_args(cfg)[1:],str(archive),cfg['controller']+':'+target],check=True,timeout=180)
@@ -199,10 +199,10 @@ if hashlib.sha256(archive.read_bytes()).hexdigest()!=b['sha256']:raise RuntimeEr
 with tarfile.open(archive) as package:code=package.extractfile('infra/install-get-controller.py').read()
 script=Path('/var/tmp/internet-map-install-'+b['sha256'][:20]+'.py');script.write_bytes(code);script.chmod(0o700)
 unit='internet-map-install-'+b['sha256'][:12]+'-'+b['nonce']
-subprocess.run(['systemd-run','--unit='+unit,'--property=Nice=10','--property=MemoryMax=2G','--property=CPUQuota=200%','python3',str(script),'--archive',str(archive),'--sha256',b['sha256']],check=True,stdout=subprocess.DEVNULL)
+subprocess.run(['systemd-run','--unit='+unit,'--property=Nice=10','--property=MemoryMax=2G','--property=CPUQuota=200%','python3',str(script),*(['--standalone'] if b.get('standalone') else []),'--archive',str(archive),'--sha256',b['sha256']],check=True,stdout=subprocess.DEVNULL)
 print(json.dumps({'unit':unit}))
 '''
-        unit=json.loads(remote(cfg,source,{'archive':target,'sha256':digest,'nonce':uuid.uuid4().hex[:6]}))['unit']
+        unit=json.loads(remote(cfg,source,{'archive':target,'sha256':digest,'nonce':uuid.uuid4().hex[:6],'standalone':cfg.get('standalone',False)}))['unit']
         print('Server installation job:',unit,flush=True);last=''
         while True:
             state=json.loads(remote(cfg,"""
@@ -218,7 +218,7 @@ print(json.dumps(v))
                 if state.get('Result')!='success' or state.get('ExecMainStatus')!='0':raise ManagerError('Controller installation failed; inspect '+unit)
                 break
             time.sleep(3)
-    if not controller_only:deploy_workers(cfg)
+    if not controller_only and not cfg.get("standalone"):deploy_workers(cfg)
 
 
 def tunnel(cfg,stop=False):

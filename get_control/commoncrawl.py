@@ -9,7 +9,7 @@ from .domain import normalize
 from .ingest import commit_batch,normalized_file
 
 COLLECTION=re.compile(r'CC-MAIN-\d{4}-\d{2}')
-PART=re.compile(r'cc-index/table/cc-main/warc/crawl=(CC-MAIN-\d{4}-\d{2})/subset=warc/[A-Za-z0-9_.-]+\.parquet')
+PART=re.compile(r'cc-index/table/cc-main/warc/crawl=(CC-MAIN-\d{4}-\d{2})/subset=(warc|crawldiagnostics|robotstxt)/[A-Za-z0-9_.-]+\.parquet')
 
 def collections():
     with urlopen('https://index.commoncrawl.org/collinfo.json',timeout=30) as response:
@@ -27,7 +27,7 @@ def manifest(collection):
     for line in text.decode('ascii').splitlines():
         match=PART.fullmatch(line)
         if not match or match[1]!=collection:raise ValueError('Invalid index partition in official manifest')
-        paths.append(line)
+        if match[2]=="warc":paths.append(line)
     if not paths:raise ValueError('Empty index manifest')
     return {'collection':collection,'manifest_url':url,'manifest_sha256':hashlib.sha256(raw).hexdigest(),'paths':paths}
 

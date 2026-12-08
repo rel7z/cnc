@@ -187,7 +187,7 @@ def attach(app,pool):
         rows=await asyncio.to_thread(operation,read)
         return web.Response(text=json.dumps({'items':rows[:50],'next':{'domain_id':rows[49]['domain_id'],'slug':rows[49]['slug']} if len(rows)>50 else None},default=str),content_type='application/json',headers={'Cache-Control':'no-store'})
     async def lifecycle(app):
-        await asyncio.to_thread(operation,lambda db:db.execute(SCHEMA))
+        if not app.get('schema_initialized',False):await asyncio.to_thread(operation,lambda db:db.execute(SCHEMA))
         row=await asyncio.to_thread(operation,lambda db:db.execute('SELECT state,target FROM get_plugin_sync WHERE id=1').fetchone())
         if row[0]=='syncing':enqueue(row[1])
         yield

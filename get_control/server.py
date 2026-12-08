@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 from uuid import UUID,uuid4
 from aiohttp import web
-from . import store,ingest,commoncrawl,deploy,acquisition,crtsh,ctbulk,s3_source,blocks
+from . import store,ingest,commoncrawl,deploy,acquisition,crtsh,ctbulk,s3_source,blocks,collection
 
 
 def json_response(data,status=200):return web.Response(text=json.dumps(data,default=str),status=status,content_type='application/json',headers={'Cache-Control':'no-store'})
@@ -34,7 +34,7 @@ class AsyncSnapshot:
         return value
 
 
-def application(pool,data_dir,admin_key,storage=None):
+def application(pool,data_dir,admin_key,storage=None,schema_initialized=False):
     if len(admin_key)<32:raise ValueError('Configure a private administrator key with at least 32 characters')
     root=Path(data_dir);root.mkdir(parents=True,exist_ok=True)
     storage=storage or ingest.Storage()
@@ -93,7 +93,7 @@ def application(pool,data_dir,admin_key,storage=None):
                         return
                 # CT network waits do not hold a connection from the GET hot pool.
                 with __import__('psycopg').connect(pool.conninfo,**dict(pool.kwargs,autocommit=True,row_factory=__import__('psycopg').rows.tuple_row)) as source_db:
-                    if kind=='crtsh':crtsh.finish(source_db,ident,storage,root)
+                    if kind=='crtsh':crtsh.finish(source_db,ident,storage,root,collection.RemoteCTClient(source_db) if collection.enabled(source_db) else None)
                     elif kind=='ctlog':ctbulk.finish(source_db,ident,storage,root)
                     else:s3_source.finish(source_db,ident,root)
             await asyncio.to_thread(run)
@@ -107,7 +107,8 @@ def application(pool,data_dir,admin_key,storage=None):
 
     async def datasets(request):
         rows=await query('''SELECT d.*,p.record_offset,p.config AS progress FROM get_datasets d
-            LEFT JOIN get_import_progress p ON p.dataset_id=d.id ORDER BY d.created_at DESC''')
+            LEFT JOIN get_import_progress p ON p.dataset_id=d.id
+            WHERE (%s OR NOT EXISTS(SELECT 1 FROM get_wp_campaign_batches b WHERE b.dataset_id=d.id)) ORDER BY d.created_at DESC''',(request.query.get('include_internal')=='1',))
         for row in rows:row['source_config'].pop('local_path',None)
         return json_response({'items':rows})
     async def upload(request):
@@ -137,6 +138,7 @@ def application(pool,data_dir,admin_key,storage=None):
         if not row:raise web.HTTPNotFound()
         if row['state'] in ('ready','archived'):raise ValueError('Dataset is already finalized')
         config=row['source_config']
+        if config.get('system')=='wordpress_campaign_corpus':raise ValueError('This corpus is collected automatically by the campaign')
         if row['source_type']=='ctlog' and 'logs' in body:
             available=await asyncio.to_thread(ctbulk.known_logs)
             config=await operate(ctbulk.extend,ident,body['logs'],available)
@@ -255,6 +257,12 @@ def application(pool,data_dir,admin_key,storage=None):
         return json_response({'revoked':True})
     async def agent(request):
         owner=request['worker'];action=request.match_info['action'];body=request['body']
+        if action=='collection-claim':
+            return json_response({'job':await operate(collection.claim,owner)})
+        if action=='collection-heartbeat':
+            return json_response({'renewed':await operate(collection.heartbeat,owner,int(body['id']),int(body['generation']))})
+        if action=='collection-submit':
+            return json_response(await operate(collection.submit,owner,body))
         if action=='blocks-claim':
             return json_response({'block':await operate(blocks.claim,owner,body.get('known',[]))})
         if action=='blocks-heartbeat':
@@ -321,7 +329,7 @@ def application(pool,data_dir,admin_key,storage=None):
             coalesce(sum(http_responses),0)::bigint AS http_responses,
             coalesce(sum(temporary_attempts),0)::bigint AS retry_errors,NULL AS mean_total_ms
             FROM get_commit_seconds WHERE second>now()-interval '60 seconds'""",(),True)
-        return json_response({'task_states':states,'last_60_seconds':recent,'control_stages':{k:{'calls':v['calls'],'total_ms':v['total_ms'],'p95_ms':sorted(v['samples'])[int((len(v['samples'])-1)*.95)]} for k,v in stages.items()}})
+        return json_response({'task_states':states,'last_60_seconds':recent,'wordpress_live':await query('SELECT * FROM get_wordpress_live_progress WHERE id=1',(),True),'wordpress_campaign':await query('SELECT * FROM get_wp_campaign WHERE id=1',(),True),'wordpress_corpora':await query('SELECT c.*,r.state AS run_state,coalesce(p.persisted_terminal,0) AS completed FROM get_wp_campaign_corpora c LEFT JOIN get_runs r ON r.id=c.run_id LEFT JOIN get_run_commits p ON p.run_id=c.run_id ORDER BY c.id DESC LIMIT 3'),'collection_workers':await query("SELECT owner,kind,state,count(*) AS sources,max(updated_at) AS updated_at FROM get_collection_jobs WHERE state='leased' AND expires_at>now() GROUP BY owner,kind,state"),'collection_mode':await query('SELECT enabled FROM get_collection_config WHERE id=1',(),True),'wordpress_backup':await query('SELECT source_id,mode,state,domains,bytes,receipt,error,last_success_at,updated_at FROM get_wordpress_backup WHERE id=1',(),True),'control_stages':{k:{'calls':v['calls'],'total_ms':v['total_ms'],'p95_ms':sorted(v['samples'])[int((len(v['samples'])-1)*.95)]} for k,v in stages.items()}})
 
     async def run_metrics(request):
         ident=UUID(request.match_info['id'])
@@ -364,6 +372,7 @@ def application(pool,data_dir,admin_key,storage=None):
         await asyncio.gather(*pending,return_exceptions=True)
         executor.shutdown(wait=False,cancel_futures=True)
     app=web.Application(middlewares=[auth],client_max_size=16*1024**3)
+    app['schema_initialized']=schema_initialized
     app.cleanup_ctx.append(lifecycle)
     for method,path,handler in [
         ('GET','/api/v2/acquisitions',acquisitions),('POST','/api/v2/acquisitions',acquisitions),
@@ -385,6 +394,8 @@ def application(pool,data_dir,admin_key,storage=None):
     attach_plugins(app,pool)
     from .plugin_search import attach as attach_plugin_search
     attach_plugin_search(app,pool)
+    from .wordpress_live import attach as attach_wordpress_live
+    attach_wordpress_live(app,pool)
     return app
 
 
@@ -399,8 +410,9 @@ def main():
     with ConnectionPool(os.environ['GET_DATABASE_URL'],min_size=4,max_size=pool_max,kwargs={'autocommit':True}) as pool:
         pool.wait()
         if args.init:
-            with pool.connection() as db:db.execute(Path(__file__).with_name('schema.sql').read_text())
-        app=application(pool,args.data_dir,os.environ['INTERNET_MAP_V2_KEY'],ingest.Storage(os.environ.get('GET_DATASET_STORAGE','s3')))
+            from .schema import initialize
+            with pool.connection() as db:initialize(db)
+        app=application(pool,args.data_dir,os.environ['INTERNET_MAP_V2_KEY'],ingest.Storage(os.environ.get('GET_DATASET_STORAGE','s3')),schema_initialized=args.init)
         web.run_app(app,host=args.host or ['127.0.0.1'],port=args.port,access_log=None)
 
 
