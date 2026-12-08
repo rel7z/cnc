@@ -72,6 +72,14 @@ class BundleTests(unittest.TestCase):
                 self.assertEqual(command[-1],'menu');self.assertIn('--no-browser',command)
                 self.assertIn(str((repo/'infra/internet_map_manager.py').resolve()),command)
 
+    def test_shortcut_preserves_explicit_standalone_controller(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root,repo,cnc=self.fixture(folder);support=root/'support';support.mkdir()
+            profile=support/'config.json';profile.write_text(json.dumps({'standalone':True,'repo':str(repo),'controller':'map-controller'}))
+            with patch.object(bundle,'SUPPORT',support),patch.object(bundle,'wire') as wire,patch.object(bundle.subprocess,'run') as run:
+                bundle.run(cnc,'menu',True)
+                wire.assert_not_called();self.assertIn(str(profile),run.call_args.args[0])
+
     def test_server_links_follow_profile_ports(self):
         from types import SimpleNamespace
         cnc={'ssh_alias':'controller','ssh_config':'/private/ssh_config','local_port':8127}

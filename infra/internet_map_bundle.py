@@ -121,7 +121,7 @@ def wire(cnc_config, repo=None):
     if not (repo/'infra/internet_map_manager.py').is_file():
         raise RuntimeError('Internet Map package missing: '+str(repo))
     entry=module(repo)
-    selected=dict(old,repo=str(repo),cnc_repo=cnc['repo'],ssh_config=cnc['ssh_config'],controller=cnc['ssh_alias'],cnc_manager_config=str(cnc_config))
+    selected=dict(old,standalone=False,repo=str(repo),cnc_repo=cnc['repo'],ssh_config=cnc['ssh_config'],controller=cnc['ssh_alias'],cnc_manager_config=str(cnc_config))
     state_path=Path(cnc['ssh_config']).parent/'state.json'
     if state_path.is_file():
         nodes=json.loads(state_path.read_text()).get('nodes',{})
@@ -139,7 +139,13 @@ def wire(cnc_config, repo=None):
 
 
 def run(cnc_config, action='menu', no_browser=False, repo=None):
-    repo,profile=wire(cnc_config,repo)
+    profile=SUPPORT/'config.json'
+    saved=json.loads(profile.read_text()) if profile.exists() else {}
+    if saved.get('standalone') and repo is None:
+        repo=Path(saved['repo'])
+        install_watchdog(cnc_config)
+    else:
+        repo,profile=wire(cnc_config,repo)
     command=[sys.executable,str(repo/'infra/internet_map_manager.py'),'--config',str(profile)]
     if no_browser:command.append('--no-browser')
     subprocess.run([*command,action],check=True)

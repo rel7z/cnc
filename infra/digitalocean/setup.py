@@ -42,7 +42,7 @@ class Setup:
         self.workers = workers
         self.region = region
         self.manager_config = Path(manager_config).expanduser().resolve()
-        self.release = ROOT / '.digitalocean/release'
+        self.release = Path(os.environ.get('CNC_DO_RELEASE_DIR', ROOT / '.digitalocean/release')).resolve()
         self.env = dict(os.environ, CNC_DO_STATE_DIR=str(self.state), CNC_DO_RELEASE_DIR=str(self.release))
         existing = self.state / 'state.json'
         self.cluster = json.loads(existing.read_text())['cluster'] if existing.exists() else 'cnc-' + self.state.name

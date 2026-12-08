@@ -3,7 +3,7 @@
 import hashlib,json,os,shutil,subprocess,tarfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2];OUT=ROOT/'.digitalocean/release'
-env=dict(os.environ,GOCACHE='/private/tmp/cnc-do-go-cache',GOTOOLCHAIN='local',GOPROXY='off',CGO_ENABLED='0',GOOS='linux',GOARCH='amd64')
+env=dict(os.environ,GOCACHE=os.environ.get('GOCACHE','/private/tmp/cnc-do-go-cache'),GOTOOLCHAIN='local',GOPROXY=os.environ.get('GOPROXY','off'),CGO_ENABLED='0',GOOS='linux',GOARCH='amd64')
 modules=[('bin/cnc-server','cnc-api','./cmd/server'),('bin/cnc-worker','cnc-api','./cmd/worker'),('bin/cnc-processor','processor','./cmd/cnc-processor')]+[('tools/'+name,'cnc-backend/'+module,'.') for name,module in {'cms-scan':'cms-scan','cnc-enum':'enum','subnet-finder':'subnet-finder','reverseip-domain':'reverseip/src1','reverseip-thc':'reverseip/src2','reverseip-dnsrift':'reverseip/src3','wp-plugins-detector':'enum/wp-plugins-detector'}.items()]
 for target,module,entry in modules:
  path=OUT/target;path.parent.mkdir(parents=True,exist_ok=True)

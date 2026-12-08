@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Provision owner-approved CNC DigitalOcean nodes with private resumable state."""
-import argparse,json,os,subprocess,time,urllib.request,urllib.error,sys
+import argparse,json,os,subprocess,time,urllib.request,urllib.error,sys,shlex
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from ssh_identity import deployment_key,identity_lines
@@ -32,13 +32,14 @@ def write_ssh(state,key):
   host=private or node.get('public_ip')
   if not host:raise RuntimeError('Node SSH address unavailable: '+node['name'])
   text+='Host '+node['name']+'\n HostName '+host+'\n'
-  if private:text+=' ProxyJump '+jump+'\n'
+  if private:text+=' ProxyCommand ssh -F '+shlex.quote(str(STATE/'ssh_config'))+' -W %h:%p '+jump+'\n'
  path=STATE/'ssh_config';temp=path.with_suffix('.tmp');temp.write_text(text);temp.chmod(0o600);temp.replace(path)
 
 def main():
  parser=argparse.ArgumentParser(description=__doc__)
  parser.add_argument('--roles',nargs='+',choices=NODES,required=True)
  parser.add_argument('--apply',action='store_true')
+ parser.add_argument('--controller-id',type=int,help='Adopt an explicitly selected existing controller Droplet')
  parser.add_argument('--region',default='sgp1')
  parser.add_argument('--size',default='s-4vcpu-8gb')
  parser.add_argument('--max-monthly',type=float,default=48)
@@ -47,12 +48,16 @@ def main():
  size=next(s for s in sizes if s['slug']==args.size and s['memory']==8192 and s['available'] and args.region in s['regions'])
  if size['price_monthly']>args.max_monthly:raise RuntimeError('8 GB plan exceeds the per-node price ceiling')
  state=json.loads((STATE/'state.json').read_text()) if (STATE/'state.json').exists() else {'cluster':CLUSTER,'nodes':{}}
+ adopt=args.controller_id or state.get('adopt_controller_id')
+ if adopt:
+  if not any(d['id']==int(adopt) for d in droplets):raise RuntimeError('Selected controller does not exist in this account')
+  state['adopt_controller_id']=int(adopt)
  missing=[]
  for role in args.roles:
-  existing=next((d for d in droplets if d['name']==NODES[role]),None)
+  existing=next((d for d in droplets if d['id']==int(adopt)),None) if role=='controller' and adopt else next((d for d in droplets if d['name']==NODES[role]),None)
   if existing:
-   if CLUSTER not in existing['tags'] or existing['region']['slug']!=args.region or existing['size_slug']!=size['slug']:raise RuntimeError('Conflicting node; refusing changes: '+NODES[role])
-   state['nodes'][role]={'id':existing['id'],'name':existing['name']}
+   if (not(role=='controller' and adopt) and CLUSTER not in existing['tags']) or existing['region']['slug']!=args.region or existing['size_slug']!=size['slug']:raise RuntimeError('Conflicting node; refusing changes: '+NODES[role])
+   state['nodes'][role]={'id':existing['id'],'name':NODES[role] if role=='controller' and adopt else existing['name'],'provider_name':existing['name']}
   else:missing.append(role)
  if len(droplets)+len(missing)>account['droplet_limit']:raise RuntimeError('Droplet limit prevents requested batch; no resources changed')
  print(json.dumps({'roles':args.roles,'new_servers':len(missing),'memory_mb':8192,'vcpus':size['vcpus'],'monthly_per_server':size['price_monthly'],'region':args.region,'apply':args.apply}),flush=True)
