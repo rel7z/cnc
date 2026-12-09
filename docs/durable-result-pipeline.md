@@ -136,3 +136,17 @@ Compacted cold archives remain downloadable from the archive list; their row
 counts and source-membership kind are displayed. Linux release builds hardlink
 existing immutable Node dependencies within the release filesystem, with a copy
 fallback, so repeated backend rollouts do not duplicate dependency storage.
+
+Before release builds, the root installer also deduplicates already-existing
+rollback dependency copies. It requires matching lockfiles, content hashes,
+mode/owner/device, root-owned non-group-writable regular files, and no symlink
+traversal. Atomic hardlink replacement preserves every original path and byte;
+no rollback version is removed. This makes earlier repeated deployments reclaim
+space too, rather than saving space only on future deployments.
+
+Maintenance reports `waiting_lock` when ANALYZE overlaps autovacuum, rather than
+leaving a stale analyzing state after an unhandled lock timeout. SIGTERM requests
+cancellation of its own PostgreSQL statement before exiting; interrupted rewrites
+remain retryable and do not leave an uncontrolled background statement. Isolated
+regressions cover both a real overlapping table lock and supervisor cancellation
+of a sleeping test backend.

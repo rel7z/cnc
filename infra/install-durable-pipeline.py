@@ -14,7 +14,7 @@ for path in stage.rglob('*'):
  if not path.is_symlink():path.chmod(0o755 if path.is_dir() else 0o644)
 env=dict(os.environ,PATH=str(root/'go-runtime/go/bin')+':'+os.environ['PATH'],GOMAXPROCS='2',GOFLAGS='-p=2',CGO_ENABLED='0',GOCACHE=str(root/'build-cache/cache'),PYTHONPATH=str(stage)+':'+str(stage/'tests'),GET_TEST_DSN='dbname=get_wp_validation user=internet-map host=/var/run/postgresql')
 with (stage/'validation.log').open('w') as log:
- for pattern in ['test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_pipeline.py','test_control_isolation.py','test_blocks.py','test_get_v2.py','test_wordpress_live.py','test_cnc_deploy.py']:
+ for pattern in ['test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_pipeline.py','test_control_isolation.py','test_blocks.py','test_get_v2.py','test_wordpress_live.py','test_cnc_deploy.py']:
   if not (stage/'tests'/pattern).is_file():raise RuntimeError('Required regression test missing: '+pattern)
   subprocess.run(['runuser','-u','internet-map','--preserve-environment','--',root/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p',pattern,'-q'],cwd=stage,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
  subprocess.run(['go','test','./...'],cwd=stage/'get_engine',env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -23,6 +23,7 @@ print('Exact release regression and Go tests passed',flush=True)
 # Extend existing generations across the short admission cutover. No run is reset.
 subprocess.run(['runuser','-u','internet-map','--','psql','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',"SET lock_timeout='5s'; WITH selected AS (SELECT id FROM get_blocks WHERE state='leased' ORDER BY id FOR UPDATE SKIP LOCKED) UPDATE get_blocks b SET expires_at=greatest(b.expires_at,now()+interval '10 minutes') FROM selected s WHERE b.id=s.id;"],check=True,stdout=subprocess.DEVNULL)
 # Build the UI before stopping live services. Turbopack needs local dependencies.
+subprocess.run([root/'venv/bin/python',stage/'infra/dedupe-release-dependencies.py','--root',root,'--apply'],check=True)
 web=stage/'web'
 dependencies=web/'node_modules'
 if dependencies.is_symlink():dependencies.unlink()

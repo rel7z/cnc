@@ -123,6 +123,33 @@ class RetentionTests(unittest.TestCase):
   self.assertEqual(self.db.execute('SELECT count(*) FROM get_tasks').fetchone()[0],2)
   self.assertIsNone(self.db.execute('SELECT compacted_at FROM get_pipeline_closed_blocks WHERE block_id=%s',(jobs[0][1]['id'],)).fetchone()[0])
   self.assertIsNotNone(self.db.execute('SELECT compacted_at FROM get_pipeline_closed_blocks WHERE block_id=%s',(jobs[1][1]['id'],)).fetchone()[0])
+ def test_maintenance_reports_overlapping_vacuum_lock_without_crashing(self):
+  import psycopg
+  from types import SimpleNamespace
+  self.db.execute('CREATE TABLE reclaim_fixture(id bigint)');self.db.execute('INSERT INTO reclaim_fixture SELECT generate_series(1,100)');self.db.execute('ANALYZE reclaim_fixture')
+  with psycopg.connect(os.environ['GET_TEST_DSN'],autocommit=True,options='-c search_path='+self.schema) as other:
+   other.execute('BEGIN');other.execute('LOCK TABLE reclaim_fixture IN SHARE UPDATE EXCLUSIVE MODE')
+   with patch.object(disk_reclaim,'TABLES',('reclaim_fixture',)),patch.object(disk_reclaim,'MIN_BYTES',1),patch.object(disk_reclaim.shutil,'disk_usage',return_value=SimpleNamespace(free=33*1024**3)):
+    answer=disk_reclaim.maintain(self.db,Path('/'))
+   self.assertEqual(answer['state'],'waiting_lock');other.execute('ROLLBACK')
+  self.assertEqual(self.db.execute('SELECT count(*) FROM reclaim_fixture').fetchone()[0],100)
+ def test_supervisor_stop_cancels_the_database_statement(self):
+  import subprocess,sys,time,signal
+  marker='retention_stop_'+uuid4().hex
+  code="from get_control import disk_reclaim as m\ndef block(db,**kwargs): db.execute('SELECT pg_sleep(20)')\nm.maintain=block\nm.main()"
+  env=dict(os.environ,GET_DATABASE_URL=os.environ['GET_TEST_DSN']+' application_name='+marker)
+  child=subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+  try:
+   until=time.monotonic()+5
+   while time.monotonic()<until:
+    if self.db.execute("SELECT 1 FROM pg_stat_activity WHERE application_name=%s AND state='active'",(marker,)).fetchone():break
+    time.sleep(.05)
+   else:self.fail('Disposable maintenance backend did not start')
+   child.send_signal(signal.SIGTERM);child.communicate(timeout=5)
+   self.assertNotEqual(child.returncode,-signal.SIGTERM)
+   self.assertFalse(self.db.execute("SELECT 1 FROM pg_stat_activity WHERE application_name=%s AND state='active'",(marker,)).fetchone())
+  finally:
+   if child.poll() is None:child.kill();child.communicate()
  def test_native_reclaim_returns_physical_relation_space(self):
   from types import SimpleNamespace
   self.db.execute('CREATE TABLE reclaim_fixture(id bigint PRIMARY KEY,payload text)')

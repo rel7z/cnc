@@ -1,5 +1,5 @@
 """Conservative automatic PostgreSQL maintenance; no unverified data deletion."""
-import logging,os,shutil,threading,time
+import logging,os,shutil,threading,time,signal
 from pathlib import Path
 from .storage_retention import ownership
 
@@ -26,7 +26,7 @@ def save(db,detail):
     db.execute("INSERT INTO get_storage_progress(name,detail) VALUES('disk_reclaim',%s::jsonb) ON CONFLICT(name) DO UPDATE SET detail=excluded.detail,updated_at=now()",(json.dumps(detail),))
 
 
-def maintain(db,root=Path('/var/lib/internet-map'),dsn=None):
+def maintain(db,root=Path('/var/lib/internet-map'),dsn=None,stop_event=None):
     import psycopg
     with ownership(db,4) as owned:
         if not owned:return {'state':'busy'}
@@ -37,6 +37,8 @@ def maintain(db,root=Path('/var/lib/internet-map'),dsn=None):
         # Leave pending, active and unverified data alone. Only already-retained
         # detail is rewritten; VACUUM FULL changes no logical rows.
         for table in TABLES:
+            if stop_event is not None and stop_event.is_set():
+                result={'state':'paused_by_supervisor'};save(db,result);return result
             previous=db.execute("SELECT detail FROM get_storage_progress WHERE name=%s",('reclaim_'+table,)).fetchone()
             now=time.time();previous=previous[0] if previous else {}
             if now-float(previous.get('attempted_at',0))<float(previous.get('retry_after_seconds',3600)):continue
@@ -44,7 +46,9 @@ def maintain(db,root=Path('/var/lib/internet-map'),dsn=None):
             if old_bytes<MIN_BYTES:continue
             db.execute('SET statement_timeout=300000');db.execute('SET lock_timeout=1000')
             save(db,{'state':'analyzing','table':table,'free_gib':round(free/GIB,2)})
-            db.execute('ANALYZE '+table)
+            try:db.execute('ANALYZE '+table)
+            except (psycopg.errors.LockNotAvailable,psycopg.errors.QueryCanceled) as error:
+                save(db,{'state':'waiting_lock','table':table,'reason':type(error).__name__,'free_gib':round(free/GIB,2)});continue
             live=db.execute('SELECT greatest(reltuples,0) FROM pg_class WHERE oid=%s::regclass',(table,)).fetchone()[0]
             # Persist the first size/row baseline before cleanup changes stats.
             baseline=db.execute('SELECT detail FROM get_storage_progress WHERE name=%s',('baseline_'+table,)).fetchone()
@@ -87,20 +91,29 @@ def maintain(db,root=Path('/var/lib/internet-map'),dsn=None):
                 if free>=resume*GIB:return detail
             except Exception as error:
                 detail.update(state='retry_required',reason='disk_floor' if cancelled.is_set() else type(error).__name__);save(db,detail)
-                retry=60 if getattr(error,'sqlstate',None)=='55P03' else 3600
+                if stop_event is not None and stop_event.is_set():
+                    detail.update(state='paused_by_supervisor');save(db,detail)
+                retry=60 if getattr(error,'sqlstate',None)=='55P03' or (stop_event is not None and stop_event.is_set()) else 3600
                 db.execute('UPDATE get_storage_progress SET detail=%s::jsonb,updated_at=now() WHERE name=%s',(json.dumps({'attempted_at':now,'retry_after_seconds':retry}),'reclaim_'+table))
+                if stop_event is not None and stop_event.is_set():return detail
                 if isinstance(error,(psycopg.OperationalError,psycopg.InterfaceError)):raise
             finally:stop.set();watcher.join(timeout=4)
         result={'state':'waiting_cleanup','free_gib':round(shutil.disk_usage(root).free/GIB,2)}
         # Preserve more informative waiting_space/reclaim failure state.
         previous=db.execute("SELECT detail FROM get_storage_progress WHERE name='disk_reclaim'").fetchone()
-        if previous and previous[0].get('state') in ('waiting_space','retry_required','reclaimed'):return previous[0]
+        if previous and previous[0].get('state') in ('waiting_space','waiting_lock','retry_required','reclaimed'):return previous[0]
         save(db,result);return result
 
 
 def main():
     import psycopg,json
     logging.basicConfig(level=logging.INFO)
-    with psycopg.connect(os.environ['GET_DATABASE_URL'],autocommit=True,connect_timeout=5) as db:print(json.dumps(maintain(db)),flush=True)
+    with psycopg.connect(os.environ['GET_DATABASE_URL'],autocommit=True,connect_timeout=5) as db:
+        stop=threading.Event()
+        def on_stop(signum,frame):
+            stop.set();db.cancel()
+        previous=signal.signal(signal.SIGTERM,on_stop)
+        try:print(json.dumps(maintain(db,stop_event=stop)),flush=True)
+        finally:signal.signal(signal.SIGTERM,previous)
 
 if __name__=='__main__':main()
