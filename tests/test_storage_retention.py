@@ -150,6 +150,22 @@ class RetentionTests(unittest.TestCase):
    self.assertFalse(self.db.execute("SELECT 1 FROM pg_stat_activity WHERE application_name=%s AND state='active'",(marker,)).fetchone())
   finally:
    if child.poll() is None:child.kill();child.communicate()
+ def test_background_io_yields_to_projection_unless_disk_recovery_is_required(self):
+  from types import SimpleNamespace
+  self.db.execute('UPDATE get_pipeline_health SET projection_lag_seconds=90,observed_at=now()')
+  with patch.object(cold.shutil,'disk_usage',return_value=SimpleNamespace(free=39*1024**3)):
+   self.assertFalse(cold.background_ready(self.db,Path('/')))
+   self.db.execute('UPDATE get_pipeline_config SET disk_paused=true')
+   self.assertTrue(cold.background_ready(self.db,Path('/')))
+   self.db.execute('UPDATE get_pipeline_config SET disk_paused=false')
+   self.db.execute('UPDATE get_pipeline_health SET projection_lag_seconds=0')
+   self.assertTrue(cold.background_ready(self.db,Path('/')))
+ def test_maintenance_is_idle_in_healthy_hysteresis_band(self):
+  from types import SimpleNamespace
+  self.db.execute('UPDATE get_pipeline_config SET disk_paused=false')
+  with patch.object(disk_reclaim.shutil,'disk_usage',return_value=SimpleNamespace(free=38*1024**3)):
+   answer=disk_reclaim.maintain(self.db,Path('/'))
+  self.assertEqual(answer['state'],'idle')
  def test_native_reclaim_returns_physical_relation_space(self):
   from types import SimpleNamespace
   self.db.execute('CREATE TABLE reclaim_fixture(id bigint PRIMARY KEY,payload text)')

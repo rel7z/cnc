@@ -6,6 +6,8 @@ from .service_health import Health,configure,infrastructure_error
 
 
 def cycle(db,directory,health,batches,cooldowns=None):
+    if not storage_retention.background_ready(db,directory):
+        health.report(progress={'state':'waiting_for_projection'});return 0
     changed=0;errors=[];cooldowns=cooldowns if cooldowns is not None else {}
     for phase in ['cold','payload','compact','inbox','receipts']:
         if time.monotonic()<cooldowns.get(phase,0):continue

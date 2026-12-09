@@ -31,8 +31,8 @@ def maintain(db,root=Path('/var/lib/internet-map'),dsn=None,stop_event=None):
     with ownership(db,4) as owned:
         if not owned:return {'state':'busy'}
         free=shutil.disk_usage(root).free
-        hard,resume=db.execute('SELECT hard_free_gib,resume_free_gib FROM get_pipeline_config WHERE id=1').fetchone()
-        if free>=resume*GIB:
+        hard,resume,soft,paused=db.execute('SELECT hard_free_gib,resume_free_gib,soft_free_gib,disk_paused FROM get_pipeline_config WHERE id=1').fetchone()
+        if free>=resume*GIB or (not paused and free>=soft*GIB):
             result={'state':'idle','free_gib':round(free/GIB,2)};save(db,result);return result
         # Leave pending, active and unverified data alone. Only already-retained
         # detail is rewritten; VACUUM FULL changes no logical rows.

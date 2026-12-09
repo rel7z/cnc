@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 import time
 from uuid import UUID,uuid4
@@ -254,6 +255,16 @@ def status(db):
         'last_error',(SELECT error FROM get_storage_archives WHERE error IS NOT NULL ORDER BY created_at DESC LIMIT 1)) FROM get_storage_archives''').fetchone()[0]
 
 
+def background_ready(db,root):
+    """Yield cold I/O to foreground projection except during disk recovery."""
+    soft,paused=db.execute('SELECT soft_free_gib,disk_paused FROM get_pipeline_config WHERE id=1').fetchone()
+    root=Path(root)
+    if not root.exists():root=root.parent if root.parent.exists() else Path('/')
+    if paused or shutil.disk_usage(root).free<soft*1024**3:return True
+    health=db.execute('SELECT projection_lag_seconds,extract(epoch FROM now()-observed_at) FROM get_pipeline_health WHERE id=1').fetchone()
+    return bool(health and float(health[0])<=30 and float(health[1])<=30)
+
+
 def main():
     import psycopg
     parser=argparse.ArgumentParser();parser.add_argument('--kind',choices=['results','membership'],default='results')
@@ -264,6 +275,10 @@ def main():
         if args.restore_membership:return restore_membership(db,args.restore_membership,args.directory)
         while True:
             try:
+                if not background_ready(db,args.directory):
+                    health.report(progress={'state':'waiting_for_projection'})
+                    if args.once:return
+                    time.sleep(5);continue
                 result=archive(db,args.directory,args.kind,progress=health.pulse)
                 health.report(progress=result)
                 if args.once:return

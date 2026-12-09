@@ -150,3 +150,11 @@ cancellation of its own PostgreSQL statement before exiting; interrupted rewrite
 remain retryable and do not leave an uncontrolled background statement. Isolated
 regressions cover both a real overlapping table lock and supervisor cancellation
 of a sleeping test backend.
+
+Background cold I/O yields while foreground projection lag exceeds 30 seconds
+or its health is stale, provided disk space is safe. Verified checkpoints remain
+queued and processing resumes automatically when projection catches up. Disk
+recovery retains priority while the disk pause latch is held. Once resumed,
+maintenance does not repeatedly analyze/rewrite tables merely because free space
+is between 35 and 40 GiB; normal archival/cleanup continue and maintenance waits
+for the next real disk-pressure event.
