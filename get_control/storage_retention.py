@@ -154,6 +154,7 @@ def archive(db,directory,kind='results',s3=None,progress=None,limit=64000):
 
 
 _trusted={}
+_readers={}
 def local_archive(receipt,directory,ident,s3=None):
     path=Path(directory)/(str(ident)+'.jsonl.gz');path.parent.mkdir(parents=True,exist_ok=True)
     if not path.exists():restore(receipt,path,s3=s3)
@@ -170,14 +171,23 @@ def cleanup_archive(db,directory,limit=1000,s3=None):
     row=db.execute("SELECT id,kind,dataset_id,receipt,cleanup_offset FROM get_storage_archives WHERE state='verified' AND (kind='results' OR NOT EXISTS(SELECT 1 FROM get_run_datasets d WHERE d.dataset_id=get_storage_archives.dataset_id)) ORDER BY created_at LIMIT 1").fetchone()
     if not row:return 0
     ident,kind,dataset,receipt,offset=row;path=local_archive(receipt,directory,ident,s3)
+    # Keep the decompressor at its committed byte offset. Reopening and seeking
+    # from zero for every 1k rows made each 64k-row archive quadratic to read.
+    stamp=(path.stat().st_size,path.stat().st_mtime_ns,receipt['sha256'])
+    cached=_readers.get(path)
+    if not cached or cached[1]!=stamp or cached[0].closed:
+        if cached:cached[0].close()
+        for other,(reader,_) in list(_readers.items()):
+            if other!=path:reader.close();_readers.pop(other,None)
+        stream=gzip.open(path,'rb');_readers[path]=(stream,stamp)
+    else:stream=cached[0]
+    if stream.tell()!=offset:stream.seek(offset)
     events=[]
-    with gzip.open(path,'rb') as stream:
-        stream.seek(offset)
-        for _ in range(limit):
-            line=stream.readline()
-            if not line:break
-            events.append(json.loads(line))
-        end=stream.tell();finished=not stream.peek(1)
+    for _ in range(limit):
+        line=stream.readline()
+        if not line:break
+        events.append(json.loads(line))
+    end=stream.tell();finished=not stream.peek(1)
     with db.transaction():
         current=db.execute("SELECT cleanup_offset FROM get_storage_archives WHERE id=%s AND state='verified' FOR UPDATE",(ident,)).fetchone()
         if not current or current[0]!=offset:return 0
@@ -199,7 +209,8 @@ def cleanup_archive(db,directory,limit=1000,s3=None):
                 AND t.id=r.task_id AND t.state<>'leased' AND to_jsonb(r)=c.snapshot ''').rowcount
         db.execute('''UPDATE get_storage_archives SET cleanup_offset=%s,cleaned_rows=cleaned_rows+%s,
             state=CASE WHEN %s THEN 'compacted' ELSE state END,cleaned_at=CASE WHEN %s THEN now() ELSE cleaned_at END,error=NULL WHERE id=%s''',(end,changed,finished,finished,ident))
-    if finished:path.unlink(missing_ok=True);_trusted.pop(path,None)
+    if finished:
+        stream.close();_readers.pop(path,None);path.unlink(missing_ok=True);_trusted.pop(path,None)
     return changed
 
 

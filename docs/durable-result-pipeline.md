@@ -125,3 +125,9 @@ Rewrite budgeting uses both analyzed live-row width and count: NULLing a verifie
 payload can free space even when the row itself must survive. The hard disk
 monitor remains authoritative if the estimate is wrong. A transient lock conflict
 retries after 60 seconds, while heavier failures retain the hourly attempt guard.
+
+Cold cleanup reuses its gzip decompressor between committed batches. The durable
+uncompressed byte offset is still authoritative after a transaction failure or
+process restart; replacing/corrupting a local archive invalidates the reader.
+This avoids repeatedly decompressing the entire prefix for every 1,000-row batch
+without retaining uncompressed archives or increasing transaction size.

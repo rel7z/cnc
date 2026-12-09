@@ -44,6 +44,15 @@ class RetentionTests(unittest.TestCase):
   blocks.submit(self.db,'w1',block['id'],1,values)
   self.assertEqual(self.db.execute('SELECT persisted_terminal FROM get_run_commits').fetchone()[0],before)
   self.assertEqual(cold.cleanup_archive(self.db,self.temp.name,s3=fake),0)
+ def test_cleanup_reuses_decompressor_between_committed_chunks(self):
+  self.accepted();fake=FakeS3();answer=cold.archive(self.db,self.temp.name,s3=fake)
+  archive_path=Path(self.temp.name)/(answer['id']+'.jsonl.gz')
+  cold.cleanup_archive(self.db,self.temp.name,limit=1,s3=fake)
+  stream=cold._readers[archive_path][0]
+  with patch.object(cold.gzip,'open',side_effect=AssertionError('Must resume existing reader')):
+   self.assertEqual(cold.cleanup_archive(self.db,self.temp.name,limit=1,s3=fake),1)
+  self.assertTrue(stream.closed);self.assertNotIn(archive_path,cold._readers)
+
  def test_changed_result_or_active_task_is_retained(self):
   _,values=self.accepted();fake=FakeS3();cold.archive(self.db,self.temp.name,s3=fake)
   self.db.execute("UPDATE get_results SET headers='{\"new\":\"enrichment\"}'::jsonb WHERE attempt_id=%s",(values[0]['attempt_id'],))
