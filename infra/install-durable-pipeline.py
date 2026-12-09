@@ -1,7 +1,7 @@
 """Install isolated admission/projection without resetting production work."""
 import argparse,hashlib,json,os,shutil,subprocess,tarfile,time,urllib.request
 from pathlib import Path
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--archive',type=Path,required=True);p.add_argument('--sha256',required=True);a=p.parse_args()
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--archive',type=Path,required=True);p.add_argument('--sha256',required=True);p.add_argument('--defer-storage-activation',action='store_true');a=p.parse_args()
 if os.geteuid()!=0:raise RuntimeError('Run as root')
 if hashlib.sha256(a.archive.read_bytes()).hexdigest()!=a.sha256:raise ValueError('Release checksum mismatch')
 subprocess.run(['pg_isready','-q','-t','5','-d','internet_map_get'],check=True)
@@ -14,7 +14,7 @@ for path in stage.rglob('*'):
  if not path.is_symlink():path.chmod(0o755 if path.is_dir() else 0o644)
 env=dict(os.environ,PATH=str(root/'go-runtime/go/bin')+':'+os.environ['PATH'],GOMAXPROCS='2',GOFLAGS='-p=2',CGO_ENABLED='0',GOCACHE=str(root/'build-cache/cache'),PYTHONPATH=str(stage)+':'+str(stage/'tests'),GET_TEST_DSN='dbname=get_wp_validation user=internet-map host=/var/run/postgresql')
 with (stage/'validation.log').open('w') as log:
- for pattern in ['test_service_reconnect.py','test_postgres_tuning.py','test_pipeline.py','test_control_isolation.py','test_blocks.py','test_get_v2.py','test_wordpress_live.py','test_cnc_deploy.py']:
+ for pattern in ['test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_pipeline.py','test_control_isolation.py','test_blocks.py','test_get_v2.py','test_wordpress_live.py','test_cnc_deploy.py']:
   if not (stage/'tests'/pattern).is_file():raise RuntimeError('Required regression test missing: '+pattern)
   subprocess.run(['runuser','-u','internet-map','--preserve-environment','--',root/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p',pattern,'-q'],cwd=stage,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
  subprocess.run(['go','test','./...'],cwd=stage/'get_engine',env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -28,6 +28,8 @@ dependencies=web/'node_modules'
 if dependencies.is_symlink():dependencies.unlink()
 if not dependencies.exists():subprocess.run(['cp','-a','--reflink=auto',str((root/'web/node_modules').resolve()),str(dependencies)],check=True)
 subprocess.run([root/'runtime/bin/node',web/'node_modules/next/dist/bin/next','build'],cwd=web,env=dict(os.environ,PATH=str(root/'runtime/bin')+':'+os.environ['PATH']),check=True)
+for statement in ["CREATE INDEX CONCURRENTLY IF NOT EXISTS get_receipt_task ON get_attempt_receipts(task_id)","CREATE INDEX CONCURRENTLY IF NOT EXISTS get_gc_empty ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NULL","CREATE INDEX CONCURRENTLY IF NOT EXISTS get_gc_payload ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NOT NULL"]:
+ subprocess.run(['runuser','-u','internet-map','--','psql','-X','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',statement],check=True)
 old={}
 for name in ['get_control','get_engine','infra','web','s3_datasets.py']:
  current=root/name
@@ -35,20 +37,24 @@ for name in ['get_control','get_engine','infra','web','s3_datasets.py']:
  elif current.is_file():
   previous=stage/('previous-'+name);shutil.copy2(current,previous);old[name]=str(previous)
  else:raise RuntimeError('Unexpected release artifact layout: '+name)
-units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service']
+units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service','internet-map-result-cleanup.service','internet-map-cold-archive@.service','internet-map-disk-reclaim.service','internet-map-disk-reclaim.timer']
 unit_rollback=stage/'previous-units';unit_rollback.mkdir(exist_ok=True)
 for unit in units:
  current=Path('/etc/systemd/system')/unit
  if current.exists():shutil.copy2(current,unit_rollback/unit)
 campaign_active=subprocess.run(['systemctl','is-active','--quiet','internet-map-wordpress-campaign']).returncode==0
 receipt={'release':a.sha256,'old_links':old,'enabled':False,'time':time.time()};(stage/'rollback.json').write_text(json.dumps(receipt));(stage/'rollback.json').chmod(0o600)
+storage_services=['internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer','internet-map-disk-reclaim.service']
+storage_was_active=[name for name in storage_services if subprocess.run(['systemctl','is-active','--quiet',name]).returncode==0]
+subprocess.run(['systemctl','stop',*storage_was_active],check=True,timeout=75) if storage_was_active else None
 subprocess.run(['systemctl','stop','internet-map-get-control','internet-map-get-ui'],check=True,timeout=60)
 try:
  for name in old:
   link=root/('.durable-'+name);link.unlink(missing_ok=True);link.symlink_to(stage/name);os.replace(link,root/name)
  code="from get_control.schema import initialize;import psycopg;db=psycopg.connect('dbname=internet_map_get user=internet-map host=/var/run/postgresql',autocommit=True);db.execute(\"SET lock_timeout='15s'\");initialize(db)"
  subprocess.run(['runuser','-u','internet-map','--',root/'venv/bin/python','-c',code],cwd=root,check=True)
- units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service']
+ subprocess.run(['runuser','-u','internet-map','--','psql','-X','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',"INSERT INTO get_storage_progress(name,detail) SELECT 'baseline_'||c.relname,jsonb_build_object('bytes',pg_total_relation_size(c.oid),'rows',greatest(c.reltuples,1)) FROM pg_class c WHERE c.oid IN ('get_results'::regclass,'get_pipeline_inbox'::regclass,'get_dataset_domains'::regclass) ON CONFLICT DO NOTHING"],check=True,stdout=subprocess.DEVNULL)
+ units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service','internet-map-result-cleanup.service','internet-map-cold-archive@.service','internet-map-disk-reclaim.service','internet-map-disk-reclaim.timer']
  for unit in units:shutil.copy2(stage/'infra'/unit,Path('/etc/systemd/system')/unit)
  drop=Path('/etc/systemd/system/internet-map-get-control.service.d');drop.mkdir(exist_ok=True)
  (drop/'30-durable-admission.conf').write_text('[Service]\nEnvironment=GET_INGEST_URL=http://127.0.0.1:3511\n')
@@ -66,13 +72,17 @@ try:
  subprocess.run(['runuser','-u','internet-map','--','psql','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c','UPDATE get_pipeline_config SET enabled=true,worker_ids=NULL WHERE id=1'],check=True,stdout=subprocess.DEVNULL)
  binary=root/'bin/get-agent';shutil.copy2(binary,binary.with_name('get-agent.before-durable-'+a.sha256[:12]));shutil.copy2(stage/'get-agent',binary);binary.chmod(0o755)
  subprocess.run(['systemctl','start','internet-map-get-control','internet-map-get-ui'],check=True)
+ if not a.defer_storage_activation:subprocess.run(['systemctl','enable','--now','internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer'],check=True)
  if campaign_active:subprocess.run(['systemctl','restart','internet-map-wordpress-campaign'],check=True)
  receipt.update(enabled=True,agent_sha256=hashlib.sha256(binary.read_bytes()).hexdigest());(stage/'receipt.json').write_text(json.dumps(receipt,indent=2))
  print(json.dumps(receipt),flush=True)
 except BaseException:
+ subprocess.run(['systemctl','stop','internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer'],check=False)
  subprocess.run(['systemctl','stop','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive'],check=False)
  for name,target in old.items():
   link=root/name;link.unlink(missing_ok=True);link.symlink_to(target)
  for unit in units:
   if (unit_rollback/unit).exists():shutil.copy2(unit_rollback/unit,Path('/etc/systemd/system')/unit)
- subprocess.run(['systemctl','daemon-reload']);subprocess.run(['systemctl','start','internet-map-get-control','internet-map-get-ui','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive']);raise
+ subprocess.run(['systemctl','daemon-reload'])
+ if storage_was_active:subprocess.run(['systemctl','start',*storage_was_active],check=False)
+ subprocess.run(['systemctl','start','internet-map-get-control','internet-map-get-ui','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive']);raise

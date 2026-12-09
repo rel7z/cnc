@@ -83,55 +83,89 @@ def split_pending(db,ident):
         db.execute('UPDATE get_pipeline_archives SET metadata=%s::jsonb,error=NULL WHERE id=%s',(metadata(head),ident))
 
 
-def cleanup(db,limit=10000):
+def cleanup_phase(db,name,limit=1000):
+    """Commit one bounded phase; later failure cannot undo earlier progress."""
+    if not 1<=limit<=1000:raise ValueError('Cleanup batch must be <=1000')
     with db.transaction():
-        # Never reclaim an unprojected/quarantined or unverified payload. Hitting
-        # the byte budget accelerates verified cleanup, never bypasses safety.
-        hot_seconds,hot_bytes=db.execute('SELECT hot_seconds,hot_bytes FROM get_pipeline_config WHERE id=1').fetchone()
-        size=db.execute("SELECT pg_total_relation_size('get_pipeline_inbox')").fetchone()[0]
-        removed=db.execute('''WITH eligible AS (
-            SELECT e.id FROM get_pipeline_inbox e JOIN get_pipeline_archives a ON a.id=e.archive_id
-            WHERE e.state='projected' AND a.state='verified' AND e.payload IS NOT NULL
-                AND (e.received_at<now()-(%s*interval '1 second') OR %s>%s)
-            ORDER BY e.id LIMIT %s FOR UPDATE OF e SKIP LOCKED
-        ) UPDATE get_pipeline_inbox e SET payload=NULL FROM eligible x WHERE e.id=x.id RETURNING e.task_id,e.generation''',(hot_seconds,size,hot_bytes,limit)).fetchall()
-        if removed:
-            with db.cursor() as cursor:
-                cursor.execute('CREATE TEMP TABLE IF NOT EXISTS pipeline_expired_results(task_id bigint,generation bigint) ON COMMIT DELETE ROWS')
-                with cursor.copy('COPY pipeline_expired_results FROM STDIN') as copy:
-                    for row in removed:copy.write_row(row)
-            db.execute('DELETE FROM get_results r USING pipeline_expired_results e WHERE r.task_id=e.task_id AND r.generation=e.generation')
-        compact(db,limit)
-        db.execute('''DELETE FROM get_pipeline_inbox WHERE id IN (SELECT e.id FROM get_pipeline_inbox e WHERE e.payload IS NULL AND e.state='projected' AND e.received_at<now()-(%s*interval '1 second') AND NOT EXISTS(SELECT 1 FROM get_tasks t WHERE t.id=e.task_id) ORDER BY e.id LIMIT %s)''',(hot_seconds,limit))
-        db.execute("DELETE FROM get_pipeline_receipts a USING get_runs r WHERE a.run_id=r.id AND r.state IN ('completed','stopped') AND r.finished_at<now()-interval '7 days' AND a.received_at<now()-interval '7 days'")
-        return len(removed)
+        db.execute("SET LOCAL statement_timeout='5s'");db.execute("SET LOCAL lock_timeout='1s'")
+        db.execute('INSERT INTO get_storage_progress(name) VALUES(%s) ON CONFLICT DO NOTHING',('gc_'+name,))
+        after=db.execute('SELECT cursor FROM get_storage_progress WHERE name=%s FOR UPDATE',('gc_'+name,)).fetchone()[0]
+        scanned=[];removed=0
+        if name=='payload':
+            scanned=[r[0] for r in db.execute("SELECT id FROM get_pipeline_inbox WHERE id>%s AND state='projected' AND payload IS NOT NULL ORDER BY id LIMIT %s",(after,limit)).fetchall()]
+            rows=db.execute('''UPDATE get_pipeline_inbox e SET payload=NULL FROM get_pipeline_archives a,get_pipeline_config c
+                WHERE e.id=ANY(%s) AND a.id=e.archive_id AND a.state='verified' AND c.id=1
+                AND e.received_at<now()-(c.hot_seconds*interval '1 second') RETURNING e.task_id,e.generation''',(scanned,)).fetchall()
+            if rows:
+                db.execute('CREATE TEMP TABLE IF NOT EXISTS pipeline_expired_results(task_id bigint,generation bigint) ON COMMIT DELETE ROWS')
+                with db.cursor() as cursor:
+                    with cursor.copy('COPY pipeline_expired_results FROM STDIN') as copy:
+                        for row in rows:copy.write_row(row)
+                db.execute('DELETE FROM get_results r USING pipeline_expired_results e WHERE r.task_id=e.task_id AND r.generation=e.generation')
+            removed=len(rows)
+        elif name=='inbox':
+            scanned=[r[0] for r in db.execute("SELECT id FROM get_pipeline_inbox WHERE id>%s AND state='projected' AND payload IS NULL ORDER BY id LIMIT %s",(after,limit)).fetchall()]
+            removed=db.execute('''DELETE FROM get_pipeline_inbox e USING get_pipeline_archives a,get_pipeline_config c
+                WHERE e.id=ANY(%s) AND a.id=e.archive_id AND a.state='verified' AND c.id=1
+                AND e.received_at<now()-(c.hot_seconds*interval '1 second') AND NOT EXISTS(SELECT 1 FROM get_tasks t WHERE t.id=e.task_id)''',(scanned,)).rowcount
+        elif name=='compact':
+            removed=compact(db,limit)
+        elif name=='receipts':
+            removed=db.execute('''DELETE FROM get_pipeline_receipts WHERE (run_id,attempt_id) IN (
+                SELECT a.run_id,a.attempt_id FROM get_pipeline_receipts a JOIN get_runs r ON r.id=a.run_id
+                WHERE r.state IN ('completed','stopped') AND r.finished_at<now()-interval '7 days'
+                AND a.received_at<now()-interval '7 days' ORDER BY a.received_at LIMIT %s FOR UPDATE OF a SKIP LOCKED)''',(limit,)).rowcount
+            db.execute('''DELETE FROM get_attempt_receipts WHERE attempt_id IN (SELECT a.attempt_id FROM get_attempt_receipts a
+                JOIN get_tasks t ON t.id=a.task_id JOIN get_runs r ON r.id=t.run_id
+                WHERE r.state IN ('completed','stopped') AND r.finished_at<now()-interval '7 days'
+                AND a.received_at<now()-interval '7 days' ORDER BY a.received_at LIMIT %s FOR UPDATE OF a SKIP LOCKED)''',(limit,))
+        else:raise ValueError('Unknown cleanup phase')
+        db.execute('''UPDATE get_storage_progress SET cursor=%s,updated_at=now(),detail=jsonb_build_object(
+            'batch',%s,'removed',%s,'total_removed',coalesce((detail->>'total_removed')::bigint,0)+%s) WHERE name=%s''',(scanned[-1] if scanned else 0,limit,removed,removed,'gc_'+name))
+        return removed
 
 
-def compact(db,limit=10000):
-    # Compact only closed blocks whose complete event history has reached a
-    # verified archive. Retain immutable receipt hashes for replay/collision
-    # checking; they no longer depend on retaining heavy task/result rows.
-    row=db.execute('''SELECT c.block_id,c.run_id,c.dataset_id,c.after_cursor,c.through_cursor FROM get_pipeline_closed_blocks c
-        WHERE c.compacted_at IS NULL AND NOT EXISTS (
-            SELECT 1 FROM get_pipeline_inbox e LEFT JOIN get_pipeline_archives a ON a.id=e.archive_id
-            WHERE e.block_id=c.block_id
-                AND (e.state!='projected' OR a.state IS DISTINCT FROM 'verified' OR e.payload IS NOT NULL))
-        ORDER BY c.closed_at LIMIT 1 FOR UPDATE SKIP LOCKED''').fetchone()
-    if not row:return
-    ident,run,dataset,after,through=row
-    ids=[r[0] for r in db.execute('''SELECT t.id FROM get_tasks t JOIN get_dataset_domains m ON m.domain_id=t.domain_id AND m.dataset_id=t.dataset_id
-        WHERE t.run_id=%s AND t.dataset_id=%s AND m.id>%s AND m.id<=%s AND t.state IN ('done','failed')
+def cleanup(db,limit=1000):
+    # Compatibility entry point; production supervises this in its own service.
+    total=cleanup_phase(db,'payload',min(limit,1000))
+    for name in ('compact','inbox','receipts'):cleanup_phase(db,name,min(limit,1000))
+    return total
+
+
+def compact(db,limit=1000):
+    # Walk closed blocks rather than repeatedly selecting the first legacy block
+    # whose immutable receipts must survive until its run has finished.
+    db.execute("INSERT INTO get_storage_progress(name) VALUES('compact_scan') ON CONFLICT DO NOTHING")
+    state=db.execute("SELECT detail FROM get_storage_progress WHERE name='compact_scan' FOR UPDATE").fetchone()[0]
+    row=db.execute('''SELECT block_id,run_id,dataset_id,after_cursor,through_cursor,closed_at
+        FROM get_pipeline_closed_blocks WHERE compacted_at IS NULL
+        AND (closed_at,block_id)>(%s::timestamptz,%s::uuid) ORDER BY closed_at,block_id LIMIT 1''',
+        (state.get('closed_at','1970-01-01T00:00:00Z'),state.get('block_id','00000000-0000-0000-0000-000000000000'))).fetchone()
+    if not row:
+        db.execute("UPDATE get_storage_progress SET detail='{}'::jsonb,updated_at=now() WHERE name='compact_scan'");return 0
+    ident,run,dataset,after,through,closed_at=row
+    db.execute("UPDATE get_storage_progress SET detail=%s::jsonb,updated_at=now() WHERE name='compact_scan'",(json.dumps({'closed_at':str(closed_at),'block_id':str(ident)}),))
+    if db.execute('''SELECT 1 FROM get_pipeline_inbox e LEFT JOIN get_pipeline_archives a ON a.id=e.archive_id
+        WHERE e.block_id=%s AND (e.state!='projected' OR a.state IS DISTINCT FROM 'verified' OR e.payload IS NOT NULL) LIMIT 1''',(ident,)).fetchone():return 0
+    # The inbox already records exact task IDs for this block. Do not rejoin the
+    # 100-million-host corpus or scan all task IDs to reconstruct those IDs.
+    db.execute('SET LOCAL enable_hashjoin=off');db.execute('SET LOCAL enable_mergejoin=off')
+    ids=[r[0] for r in db.execute('''WITH event_tasks AS MATERIALIZED (
+        SELECT DISTINCT task_id FROM get_pipeline_inbox WHERE block_id=%s)
+        SELECT t.id FROM event_tasks e JOIN get_tasks t ON t.id=e.task_id
+        WHERE t.run_id=%s AND t.dataset_id=%s AND t.state IN ('done','failed')
         AND NOT EXISTS(SELECT 1 FROM get_attempt_receipts a WHERE a.task_id=t.id)
         AND EXISTS(SELECT 1 FROM get_pipeline_receipts a WHERE a.task_id=t.id AND a.authoritative)
-        ORDER BY t.id LIMIT %s''',(run,dataset,after,through,limit)).fetchall()]
+        ORDER BY t.id LIMIT %s''',(ident,run,dataset,limit)).fetchall()]
     if ids:
         db.execute('DELETE FROM get_results WHERE task_id=ANY(%s)',(ids,))
         db.execute('DELETE FROM get_tasks WHERE id=ANY(%s)',(ids,))
-    remaining=db.execute('''SELECT 1 FROM get_tasks t JOIN get_dataset_domains m ON m.domain_id=t.domain_id AND m.dataset_id=t.dataset_id
-        WHERE t.run_id=%s AND t.dataset_id=%s AND m.id>%s AND m.id<=%s AND EXISTS(SELECT 1 FROM get_pipeline_receipts a WHERE a.task_id=t.id AND a.authoritative) LIMIT 1''',(run,dataset,after,through)).fetchone()
+    remaining=db.execute('''SELECT 1 FROM get_pipeline_inbox e JOIN get_tasks t ON t.id=e.task_id
+        WHERE e.block_id=%s AND t.run_id=%s AND t.dataset_id=%s LIMIT 1''',(ident,run,dataset)).fetchone()
     if not remaining:
         db.execute('DELETE FROM get_pipeline_members WHERE run_id=%s AND dataset_id=%s AND member_id>%s AND member_id<=%s',(run,dataset,after,through))
         db.execute('UPDATE get_pipeline_closed_blocks SET compacted_at=now() WHERE block_id=%s',(ident,))
+    return len(ids)
 
 
 def main():
@@ -143,7 +177,7 @@ def main():
         configure(db)
         while True:
             try:
-                result=archive(db,args.directory,progress=health.pulse);cleanup(db)
+                result=archive(db,args.directory,progress=health.pulse)
                 health.report(progress=result['state'])
                 if result['state']=='idle':time.sleep(5)
             except (psycopg.OperationalError,psycopg.InterfaceError):

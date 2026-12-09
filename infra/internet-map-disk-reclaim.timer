@@ -1,0 +1,8 @@
+[Unit]
+Description=Internet Map periodic disk recovery
+[Timer]
+OnBootSec=120
+OnUnitInactiveSec=60
+Unit=internet-map-disk-reclaim.service
+[Install]
+WantedBy=timers.target

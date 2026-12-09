@@ -1,0 +1,30 @@
+[Unit]
+Description=Internet Map bounded independent result cleanup
+After=network-online.target postgresql@16-main.service
+StartLimitIntervalSec=0
+[Service]
+NotifyAccess=main
+WatchdogSec=60
+TimeoutAbortSec=5
+LimitCORE=0
+TimeoutStopSec=40
+ExecStartPre=/usr/bin/pg_isready -q -t 5 -d internet_map_get
+User=internet-map
+WorkingDirectory=/opt/internet-map
+EnvironmentFile=/etc/internet-map/control.env
+EnvironmentFile=-/etc/internet-map/wordpress-backup.env
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.result_cleanup
+Restart=always
+RestartSec=5
+MemoryHigh=192M
+MemoryMax=384M
+Nice=15
+CPUQuota=50%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/internet-map
+UMask=0077
+[Install]
+WantedBy=multi-user.target

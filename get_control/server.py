@@ -320,13 +320,13 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,le
         if after:
             parsed=datetime.fromisoformat(after)
             if parsed.tzinfo is None:raise ValueError('Archive cursor requires timezone')
-        rows=await query("SELECT id,state,metadata,receipt,error,created_at,verified_at FROM get_pipeline_archives WHERE (%s::timestamptz IS NULL OR created_at<%s::timestamptz) ORDER BY created_at DESC LIMIT 101",(after,after))
+        rows=await query("SELECT * FROM (SELECT id,state,metadata,receipt,error,created_at,verified_at FROM get_pipeline_archives UNION ALL SELECT id,state,metadata||jsonb_build_object('kind',kind,'rows',archived_rows,'dataset_id',dataset_id),receipt,error,created_at,verified_at FROM get_storage_archives) a WHERE (%s::timestamptz IS NULL OR created_at<%s::timestamptz) ORDER BY created_at DESC LIMIT 101",(after,after))
         return json_response({'items':rows[:100],'has_more':len(rows)>100,'next_before':rows[99]['created_at'] if len(rows)>100 else None})
     archive_slots=asyncio.Semaphore(2)
     async def archive_download(request):
         from s3_datasets import restore
         import tempfile
-        row=await query("SELECT receipt FROM get_pipeline_archives WHERE id=%s AND state='verified'",(UUID(request.match_info['id']),),True)
+        row=await query("SELECT receipt FROM get_pipeline_archives WHERE id=%s AND state='verified' UNION ALL SELECT receipt FROM get_storage_archives WHERE id=%s AND state IN ('verified','compacted')",(UUID(request.match_info['id']),UUID(request.match_info['id'])),True)
         if not row:raise web.HTTPNotFound()
         async with archive_slots:
             with tempfile.TemporaryDirectory(prefix='verified-results-',dir=root) as folder:

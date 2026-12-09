@@ -372,3 +372,27 @@ CREATE TABLE IF NOT EXISTS get_pipeline_closed_blocks (
  block_id uuid PRIMARY KEY,run_id uuid NOT NULL,dataset_id uuid NOT NULL,after_cursor bigint NOT NULL,through_cursor bigint NOT NULL,
  owner text NOT NULL,generation bigint NOT NULL,closed_at timestamptz NOT NULL DEFAULT now(),compacted_at timestamptz
 );
+
+-- Independent verified cold storage and bounded cleanup
+
+CREATE TABLE IF NOT EXISTS get_storage_archives (
+ id uuid PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('results','membership')),
+ dataset_id uuid,after_key bigint NOT NULL DEFAULT 0,through_key bigint NOT NULL DEFAULT 0,
+ cutoff timestamptz NOT NULL DEFAULT now(),state text NOT NULL DEFAULT 'pending',
+ receipt jsonb,metadata jsonb NOT NULL DEFAULT '{}',cleanup_offset bigint NOT NULL DEFAULT 0,
+ archived_rows bigint NOT NULL DEFAULT 0,cleaned_rows bigint NOT NULL DEFAULT 0,
+ created_at timestamptz NOT NULL DEFAULT now(),verified_at timestamptz,cleaned_at timestamptz,error text
+);
+CREATE INDEX IF NOT EXISTS get_storage_pending ON get_storage_archives(kind,created_at) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS get_storage_gc ON get_storage_archives(created_at) WHERE state='verified';
+CREATE INDEX IF NOT EXISTS get_storage_dataset ON get_storage_archives(dataset_id,after_key);
+CREATE TABLE IF NOT EXISTS get_storage_progress (
+ name text PRIMARY KEY,cursor bigint NOT NULL DEFAULT 0,updated_at timestamptz NOT NULL DEFAULT now(),
+ detail jsonb NOT NULL DEFAULT '{}'
+);
+ALTER TABLE get_pipeline_config ADD COLUMN IF NOT EXISTS resume_free_gib integer NOT NULL DEFAULT 40;
+ALTER TABLE get_pipeline_config ADD COLUMN IF NOT EXISTS disk_paused boolean NOT NULL DEFAULT false;
+
+CREATE INDEX IF NOT EXISTS get_receipt_task ON get_attempt_receipts(task_id);
+CREATE INDEX IF NOT EXISTS get_gc_empty ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NULL;
+CREATE INDEX IF NOT EXISTS get_gc_payload ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NOT NULL;

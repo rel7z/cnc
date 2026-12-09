@@ -64,3 +64,64 @@ release rollback directory before being replaced by a versioned symlink. Verify
 live hashes, not only staged test results: the archive consumer imports that
 helper from the deployment root. Production verification confirmed a new S3
 archive was verified and the pending archive queue reached zero after cutover.
+
+## Automatic cold storage and disk recovery
+
+Result archiving, cold archiving and cleanup are separate supervised services.
+The cold archive stores complete legacy/current `get_results` observations and
+redundant source memberships as deterministic gzip JSONL. A verified S3 receipt
+and full restore/hash check precede every cleanup manifest. Deletion matches
+result task/attempt/generation and the complete archived row, so a newer result
+or later enrichment is retained. Active leases, queues, checkpoints, domain
+catalog, global campaign claims and corpus membership are never evicted.
+
+Cleanup advances one committed, bounded phase at a time (1,000 rows initially,
+5-second SQL timeout, halved batch on timeout). A later phase failure cannot
+roll back an earlier phase. Hot results remain for 30 minutes. Immutable receipts
+remain for an active run and for seven days after completion. Separate partial
+indexes keep hot/inbox scans bounded; the legacy receipt task index prevents
+repeated full scans during compaction.
+
+Source membership can be archived only after corpus merge, full assignment of
+all domains, and absence of run/corpus/unfinished CT references. Dataset row locks
+serialize eviction with run creation. Original member IDs and domain IDs are in
+the archive; metadata remains, with state `archived`. To explicitly restore:
+`python -m get_control.storage_retention --restore-membership DATASET_UUID` using
+the private service environment. Restore is idempotent and does not schedule a
+run. Restored sources are pinned against automatic re-eviction. Verified archives
+are listed/downloaded through the existing authenticated result-archive API.
+
+Disk pressure is a persistent latch: pause new work below 35 GiB, resume only at
+40 GiB; archive/cleanup keep working while paused. `pipeline.storage` reports
+archive and cleanup counts, errors and maintenance; `pipeline.scheduling` reports
+the pause and resume thresholds. Domain/WordPress discovery scope is unchanged.
+
+The periodic disk maintenance service analyzes and vacuums eligible relations;
+physical rewrites are attempted only after substantial logical cleanup, sufficient
+estimated copy/WAL headroom above the hard floor, and an hourly retry guard. A
+separate disk monitor cancels a rewrite before it crosses the reserve. Only one
+relation is rewritten at a time, with a short lock wait and bounded runtime.
+No unverified rows are deleted by maintenance. PostgreSQL-reusable space and
+filesystem-free space are distinct; only actual filesystem free space releases
+the scheduling latch. A failed/unsafe reclaim is visible, not an excuse to lower
+the reserve or delete active inputs.
+
+The durable installer builds and tests before cutover, builds the large indexes
+concurrently while the old services are running, seeds physical-size baselines,
+and installs all new services/timer. `--defer-storage-activation` permits a small
+verified production canary before enabling continuous retention. Rollback copies
+and source links are retained; S3 receipts/checkpoints survive a service rollback.
+
+Initial recovery prioritizes up to eight separately committed cold-cleanup batches
+per pass while the disk latch is held (two normally), without increasing the
+1,000-row transaction bound. Timed-out phases back off for 30 seconds so they
+cannot monopolize other phases. Compaction walks closed blocks with its own
+checkpoint and uses exact inbox task IDs; a legacy receipt-blocked block cannot
+starve later blocks. Raw observations retain all `get_results` fields plus
+run/dataset/domain identity; the retained canonical domain catalog resolves host
+identity without a repeated 100-million-domain join during archival.
+
+Rewrite budgeting uses both analyzed live-row width and count: NULLing a verified
+payload can free space even when the row itself must survive. The hard disk
+monitor remains authoritative if the estimate is wrong. A transient lock conflict
+retries after 60 seconds, while heavier failures retain the hourly attempt guard.

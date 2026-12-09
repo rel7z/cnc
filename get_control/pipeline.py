@@ -89,14 +89,19 @@ def enabled(db,owner=None):
 
 
 def admission_credit(db,root):
-    soft,hard=db.execute('SELECT soft_free_gib,hard_free_gib FROM get_pipeline_config WHERE id=1').fetchone()
+    soft,hard,resume,paused=db.execute('SELECT soft_free_gib,hard_free_gib,resume_free_gib,disk_paused FROM get_pipeline_config WHERE id=1').fetchone()
     free=shutil.disk_usage(root).free/(1024**3)
-    if free<hard:return {'credit':0,'reason':'disk_hard','free_gib':round(free,1)}
+    # Hysteresis persists across services/reboots; update only on transitions.
+    target=free<soft or (paused and free<max(resume,soft))
+    if target!=paused:
+        db.execute('UPDATE get_pipeline_config SET disk_paused=%s WHERE id=1',(target,))
+    state={'free_gib':round(free,1),'pause_below_gib':soft,'resume_at_gib':max(resume,soft),'disk_paused':target}
+    if free<hard:return dict(state,credit=0,reason='disk_hard',new_blocks_allowed=False)
     health=db.execute('SELECT projection_lag_seconds,extract(epoch FROM now()-observed_at),quarantined,archive_lag_seconds FROM get_pipeline_health WHERE id=1').fetchone()
     lag=float(health[0]) if health else 0
     if health and (float(health[1])>30 or health[2]>1000 or health[3]>300):lag=max(31,lag)
-    credit=32 if lag>120 else 128 if free<soft or lag>30 else 8192
-    return {'credit':credit,'reason':'projection_lag' if lag>30 else 'disk_soft' if free<soft else 'healthy','free_gib':round(free,1),'projection_lag_seconds':round(lag,2)}
+    credit=32 if lag>120 else 128 if target or lag>30 else 8192
+    return dict(state,credit=credit,reason='disk_soft' if target else 'projection_lag' if lag>30 else 'healthy',projection_lag_seconds=round(lag,2),new_blocks_allowed=not target)
 
 
 def admit(db,owner,results,protocol=2):
@@ -163,8 +168,9 @@ def status(db):
     from .service_health import statuses
     disk_root=Path('/var/lib/internet-map')
     admission=admission_credit(db,disk_root if disk_root.exists() else Path('/'))
-    scheduling=dict(admission,new_blocks_allowed=admission['credit']>0 and admission['reason']!='disk_soft')
-    return dict(result,hot_seconds=config[0],hot_bytes=config[1],canary_workers=config[2],consumers=statuses(),scheduling=scheduling)
+    scheduling=admission
+    from .storage_retention import status as storage_status
+    return dict(result,hot_seconds=config[0],hot_bytes=config[1],canary_workers=config[2],consumers=statuses(),scheduling=scheduling,storage=storage_status(db))
 
 
 def admit_block(db,owner,ident,run,dataset,after,through,generation,results,protocol=2):

@@ -50,7 +50,7 @@ class Health:
 
 def statuses(root=None):
     root=Path(root) if root is not None else ROOT;now=time.time();result={}
-    for name in ['projector-'+str(i) for i in range(4)]+['archive','campaign']:
+    for name in ['projector-'+str(i) for i in range(4)]+['archive','campaign','cleanup','cold-results','cold-membership']:
         try:
             value=json.loads((root/(name+'.json')).read_text())
             value['age_seconds']=max(0,round(now-value['observed_at'],1))
