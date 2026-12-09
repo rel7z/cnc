@@ -26,7 +26,13 @@ subprocess.run(['runuser','-u','internet-map','--','psql','-d','internet_map_get
 web=stage/'web'
 dependencies=web/'node_modules'
 if dependencies.is_symlink():dependencies.unlink()
-if not dependencies.exists():subprocess.run(['cp','-a','--reflink=auto',str((root/'web/node_modules').resolve()),str(dependencies)],check=True)
+if not dependencies.exists():
+ # Linux release directories share a filesystem. Hardlink unchanged immutable
+ # dependencies so backend updates do not consume another 0.5GiB each time.
+ command=['cp','-al',str((root/'web/node_modules').resolve()),str(dependencies)]
+ if subprocess.run(command).returncode:
+  shutil.rmtree(dependencies,ignore_errors=True)
+  subprocess.run(['cp','-a','--reflink=auto',str((root/'web/node_modules').resolve()),str(dependencies)],check=True)
 subprocess.run([root/'runtime/bin/node',web/'node_modules/next/dist/bin/next','build'],cwd=web,env=dict(os.environ,PATH=str(root/'runtime/bin')+':'+os.environ['PATH']),check=True)
 for statement in ["CREATE INDEX CONCURRENTLY IF NOT EXISTS get_receipt_task ON get_attempt_receipts(task_id)","CREATE INDEX CONCURRENTLY IF NOT EXISTS get_gc_empty ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NULL","CREATE INDEX CONCURRENTLY IF NOT EXISTS get_gc_payload ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NOT NULL"]:
  subprocess.run(['runuser','-u','internet-map','--','psql','-X','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',statement],check=True)

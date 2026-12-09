@@ -131,3 +131,8 @@ uncompressed byte offset is still authoritative after a transaction failure or
 process restart; replacing/corrupting a local archive invalidates the reader.
 This avoids repeatedly decompressing the entire prefix for every 1,000-row batch
 without retaining uncompressed archives or increasing transaction size.
+
+Compacted cold archives remain downloadable from the archive list; their row
+counts and source-membership kind are displayed. Linux release builds hardlink
+existing immutable Node dependencies within the release filesystem, with a copy
+fallback, so repeated backend rollouts do not duplicate dependency storage.
