@@ -41,12 +41,15 @@ def save(path,value):
 
 
 def config(path=DEFAULT_CONFIG):
-    result={'repo':str(Path(__file__).resolve().parents[1]),'cnc_repo':str(Path.home()/'Documents/GitHub/cnc'),'ssh_config':str(Path.home()/'.ssh/config'),'controller':'cnc-do-controller','local_port':13501,'api_port':13510,'workers':['cnc-do-worker-'+str(n) for n in range(1,9)]}
+    result={'repo':str(Path(__file__).resolve().parents[1]),'cnc_repo':str(Path.home()/'Documents/GitHub/cnc'),'ssh_config':str(Path.home()/'.ssh/config'),'controller':'cnc-do-controller','local_port':13501,'api_port':13510,'workers':['cnc-do-worker-'+str(n) for n in range(1,9)],'deployment_mode':'unified'}
     if Path(path).exists():result.update(json.loads(Path(path).read_text()))
+    if result.get('deployment_mode') not in ('unified','standalone'):raise ManagerError('Deployment mode must be unified or standalone')
+    # Old standalone profiles migrate to the requested combined default.
+    result['standalone']=result.get('deployment_mode')=='standalone'
     if not ALIAS.fullmatch(result['controller']):raise ManagerError('Invalid SSH alias')
     if any(type(result[k]) is not int or not 1024<=result[k]<=65535 for k in ('local_port','api_port')):raise ManagerError('Ports must be 1024..65535')
     if result['local_port']==result['api_port']:raise ManagerError('Use different dashboard/API ports')
-    if not Path(result['ssh_config']).expanduser().is_file():raise ManagerError('SSH config not found')
+    if result['standalone'] and not Path(result['ssh_config']).expanduser().is_file():raise ManagerError('SSH config not found')
     return result
 
 
@@ -113,7 +116,7 @@ def package_paths(repo,cnc):
         for p in (repo/folder).iterdir():
             if p.suffix in ('.py','.go','.sql','.mod','.sum','.service','.timer'):include(p,str(p.relative_to(repo)))
     include(repo/'s3_datasets.py','s3_datasets.py')
-    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py','test_pipeline.py','test_control_isolation.py','test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_receipt_ledger.py']:include(repo/'tests'/name,'tests/'+name)
+    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py','test_pipeline.py','test_control_isolation.py','test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_receipt_ledger.py','test_unified_deploy.py','test_internet_map_manager.py','test_standalone_deploy.py']:include(repo/'tests'/name,'tests/'+name)
     for base,dirs,names in os.walk(repo/'web'):
         dirs[:]=[d for d in dirs if not d.startswith('.') and d not in ('node_modules','archive','__pycache__') and not (Path(base)/d).is_symlink()]
         for name in names:
@@ -172,18 +175,25 @@ print(json.dumps({'configured':True,'transport':'cnc-rest'}))
         if time.monotonic()>deadline:raise ManagerError('Deployment runner did not publish hosts')
         time.sleep(.5)
     artifact=api(cfg,'artifacts/upload',artifact=True)
-    job=api(cfg,'deployments',{'sha256':artifact['sha256'],'worker_ids':[h['worker_id'] for h in hosts if h['enabled']],'parallelism':2})
+    worker_ids=sorted(h['worker_id'] for h in hosts if h['enabled'])
+    marker=Path(cfg['fleet_state_dir'])/'map-worker-deployment.json' if cfg.get('fleet_state_dir') else None
+    identity=[cfg.get('_map_release_sha'),artifact['sha256'],worker_ids]
+    previous=json.loads(marker.read_text()) if marker and marker.exists() else {}
+    if previous.get('identity')!=identity or previous.get('state') in ('failed','cancelled'):previous={'identity':identity,'request_id':str(uuid.uuid4())}
+    if marker:save(marker,previous)
+    job=api(cfg,'deployments',{'sha256':artifact['sha256'],'worker_ids':worker_ids,'parallelism':2,'request_id':previous['request_id']})
     print('Deployment accepted:',job['id'],'— controller continues if this terminal closes.',flush=True)
     while True:
         status=api(cfg,'deployments/'+job['id'])
         print(' | '.join(w['worker_id']+': '+w['state'] for w in status['workers']),flush=True)
         if status['state'] not in ('queued','running'):
+            if marker:save(marker,dict(previous,state=status['state'],deployment_id=job['id']))
             if status['state']!='completed':raise ManagerError(json.dumps(status))
             print('All workers verified; transport CNC REST; CNC service baselines preserved.');return status
         time.sleep(2)
 
 
-def deploy(cfg,controller_only=False):
+def deploy_map(cfg,controller_only=False):
     repo=Path(cfg['repo']).expanduser();cnc=Path(cfg['cnc_repo']).expanduser()
     with tempfile.TemporaryDirectory(prefix='internet-map-release-') as temp:
         archive=Path(temp)/'release.tar.gz';digest,count=make_package(repo,None if cfg.get('standalone') else cnc,archive,standalone=cfg.get('standalone',False))
@@ -197,9 +207,24 @@ from pathlib import Path
 b=json.load(sys.stdin);archive=Path(b['archive'])
 if hashlib.sha256(archive.read_bytes()).hexdigest()!=b['sha256']:raise RuntimeError('Archive checksum mismatch')
 with tarfile.open(archive) as package:code=package.extractfile('infra/install-get-controller.py').read()
-script=Path('/var/tmp/internet-map-install-'+b['sha256'][:20]+'.py');script.write_bytes(code);script.chmod(0o700)
-unit='internet-map-install-'+b['sha256'][:12]+'-'+b['nonce']
-subprocess.run(['systemd-run','--unit='+unit,'--property=Nice=10','--property=MemoryMax=2G','--property=CPUQuota=200%','python3',str(script),*(['--standalone'] if b.get('standalone') else []),'--archive',str(archive),'--sha256',b['sha256']],check=True,stdout=subprocess.DEVNULL)
+directory=Path('/var/tmp/internet-map-install-'+b['sha256'][:20]);directory.mkdir(mode=0o700,exist_ok=True)
+script=directory/'install-get-controller.py';script.write_bytes(code);script.chmod(0o700)
+with tarfile.open(archive) as package:
+ for name in ['install-durable-pipeline.py','release_components.py']:
+  (directory/name).write_bytes(package.extractfile('infra/'+name).read())
+launcher=directory/'launch.py'
+launcher.write_text('import subprocess,sys,importlib.util\nfrom pathlib import Path\n'+
+ 'archive='+repr(str(archive))+'\nsha='+repr(b['sha256'])+'\nstandalone='+repr(bool(b.get('standalone')))+'\n'+
+ 'base='+repr(str(script))+'\n'+
+ "if not Path('/etc/internet-map/control.env').exists() or standalone: subprocess.run([sys.executable,base,*(['--standalone'] if standalone else []),'--archive',archive,'--sha256',sha],check=True)\n"+
+ "if not standalone:\n subprocess.run([sys.executable,str(Path(__file__).with_name('install-durable-pipeline.py')),'--archive',archive,'--sha256',sha],check=True)\n spec=importlib.util.spec_from_file_location('base_installer',base);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)\n module.ensure_cnc_api(Path('/opt/internet-map/releases')/('durable-'+sha[:20]))\n")
+launcher.chmod(0o700)
+unit='internet-map-install-'+b['sha256'][:20]
+state=dict(line.split('=',1) for line in subprocess.check_output(['systemctl','show',unit,'-p','LoadState','-p','ActiveState','-p','Result'],text=True).splitlines() if '=' in line)
+if state.get('LoadState')=='loaded' and (state.get('ActiveState') in ('active','activating') or state.get('Result')=='success' and state.get('ActiveState')=='inactive'):
+ print(json.dumps({'unit':unit}));sys.exit(0)
+if state.get('ActiveState')=='failed':subprocess.run(['systemctl','reset-failed',unit],check=True)
+subprocess.run(['systemd-run','--unit='+unit,'--property=Nice=10','--property=MemoryMax=2G','--property=CPUQuota=200%','python3',str(launcher)],check=True,stdout=subprocess.DEVNULL)
 print(json.dumps({'unit':unit}))
 '''
         unit=json.loads(remote(cfg,source,{'archive':target,'sha256':digest,'nonce':uuid.uuid4().hex[:6],'standalone':cfg.get('standalone',False)}))['unit']
@@ -219,6 +244,18 @@ print(json.dumps(v))
                 break
             time.sleep(3)
     if not controller_only and not cfg.get("standalone"):deploy_workers(cfg)
+
+
+def deploy(cfg,controller_only=False):
+    if cfg.get('standalone'):
+        return deploy_map(cfg,controller_only)
+    if controller_only:raise ManagerError('--controller-only requires explicit --standalone; combined deploy verifies the full fleet')
+    import importlib.util
+    path=Path(cfg['repo']).expanduser()/'infra/unified_deploy.py'
+    spec=importlib.util.spec_from_file_location('unified_deploy',path)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    try:return module.execute(sys.modules.get(__name__) or __import__('types').SimpleNamespace(**globals()),cfg,deploy_map)
+    except module.DeployError as error:raise ManagerError(str(error)) from None
 
 
 def tunnel(cfg,stop=False):
@@ -287,7 +324,7 @@ def cnc_shortcut(cfg,no_browser=False):
 
 def menu(cfg,path,no_browser=False):
     while True:
-        print('\nINTERNET MAP MANAGER\n1 Open dashboard\n2 Deploy/update controller + workers (CNC REST)\n3 Worker status / metrics\n4 Quick benchmark + automatic 5k confirmation\n5 Deployment history\n9 Acquire fresh Common Crawl sample + benchmark\n6 Diagnose connection\n7 Settings\n8 Stop managed tunnel\n10 CNC Manager ↔ Internet Map\n0 Exit')
+        print('\nINTERNET MAP MANAGER\n1 Open dashboard\n2 Deploy/update CNC + Internet Map (one fleet)\n3 Worker status / metrics\n4 Quick benchmark + automatic 5k confirmation\n5 Deployment history\n9 Acquire fresh Common Crawl sample + benchmark\n6 Diagnose connection\n7 Settings\n8 Stop managed tunnel\n10 CNC Manager ↔ Internet Map\n0 Exit')
         choice=input('Choose: ').strip()
         try:
             if choice=='0':return
@@ -308,16 +345,20 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',nargs='?',choices=['menu','setup','plan','doctor','deploy','deploy-workers','connect','status','deployments','benchmark','stop','acquire','acquire-ct','cnc'],default='menu')
     parser.add_argument('--config',type=Path,default=DEFAULT_CONFIG);parser.add_argument('--no-browser',action='store_true');parser.add_argument('--controller-only',action='store_true')
+    parser.add_argument('--standalone',action='store_true',help='Explicitly deploy Internet Map without CNC')
+    parser.add_argument('--fleet-state',type=Path,help='Existing DigitalOcean fleet directory containing token and inventory')
     parser.add_argument('--count',type=int,default=20000000);parser.add_argument('--no-benchmark',action='store_true')
     parser.add_argument('--log-url',action='append',help='Official RFC 6962 log URL; repeat to select sources')
     parser.add_argument('--dataset');parser.add_argument('--run',dest='run_id');parser.add_argument('--mode',choices=['quick','confirm'],default='quick')
-    args=parser.parse_args();cfg=config(args.config)
+    args=parser.parse_args();cfg=config(args.config);cfg['_config_path']=str(args.config.expanduser().resolve())
+    if args.standalone:cfg.update(standalone=True,deployment_mode='standalone')
+    if args.fleet_state:cfg['fleet_state_dir']=str(args.fleet_state.expanduser().resolve())
     if args.action=='cnc':cnc_shortcut(cfg,args.no_browser)
     elif args.action=='setup':setup(cfg,args.config)
     elif args.action=='plan':
-        files=package_paths(Path(cfg['repo']),Path(cfg['cnc_repo']));print(json.dumps({'controller':cfg['controller'],'transport':'cnc-rest','source_files':len(files),'creates_paid_servers':False,'worker_ssh':False},indent=2))
+        files=package_paths(Path(cfg['repo']),None if cfg.get('standalone') else Path(cfg['cnc_repo']));print(json.dumps({'controller':cfg['controller'],'transport':'cnc-rest','source_files':len(files),'creates_paid_servers':not cfg.get('standalone',False),'worker_ssh':not cfg.get('standalone',False),'deployment_mode':cfg.get('deployment_mode','unified')},indent=2))
     elif args.action=='doctor':print(json.dumps(doctor(cfg),indent=2))
-    elif args.action=='deploy':save(args.config,cfg);deploy(cfg,args.controller_only)
+    elif args.action=='deploy':deploy(cfg,args.controller_only)
     elif args.action=='deploy-workers':deploy_workers(cfg)
     elif args.action=='connect':connect(cfg,args.no_browser)
     elif args.action=='status':print(json.dumps({'workers':api(cfg,'workers'),'metrics':api(cfg,'metrics')},indent=2))

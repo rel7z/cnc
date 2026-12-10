@@ -43,3 +43,35 @@ class ManagerTests(unittest.TestCase):
             with self.assertRaises(manager.ManagerError):manager.config(p)
             p.write_text(json.dumps({'ssh_config':str(ssh),'local_port':13501,'api_port':13501}))
             with self.assertRaises(manager.ManagerError):manager.config(p)
+
+class ControllerLauncherTests(unittest.TestCase):
+    def test_generated_remote_launcher_is_valid_and_runs_as_single_job(self):
+        import ast,io,contextlib
+        original_path=Path
+        source=next(n.value for n in ast.walk(ast.parse(Path(manager.__file__).read_text())) if isinstance(n,ast.Constant) and isinstance(n.value,str) and 'launcher.write_text' in n.value)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);archive=root/'release.tar.gz'
+            with tarfile.open(archive,'w:gz') as tar:
+                for name in ['install-get-controller.py','install-durable-pipeline.py','release_components.py']:
+                    data=b'# dummy installer\n';info=tarfile.TarInfo('infra/'+name);info.size=len(data);tar.addfile(info,io.BytesIO(data))
+            import hashlib
+            digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+            payload={'archive':str(archive),'sha256':digest,'standalone':False}
+            def local_path(value,*args):
+                value=str(value)
+                if value.startswith('/var/tmp/internet-map-install-'):value=str(root/('install-'+digest[:20]))
+                return original_path(value,*args)
+            with patch('sys.stdin',io.StringIO(json.dumps(payload))),patch('pathlib.Path',side_effect=local_path),patch('subprocess.check_output',return_value='LoadState=not-found\nActiveState=inactive\nResult=success\n'),patch('subprocess.run') as run,contextlib.redirect_stdout(io.StringIO()):
+                exec(compile(source,'remote-installer','exec'),{})
+            launcher=root/('install-'+digest[:20])/'launch.py'
+            compile(launcher.read_text(),'generated-launcher','exec')
+            self.assertEqual(run.call_count,1)
+            self.assertEqual(run.call_args.args[0][-1],str(launcher))
+            self.assertIn('install-durable-pipeline.py',launcher.read_text())
+    def test_old_profile_defaults_to_combined_and_standalone_is_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile=Path(directory)/'profile.json';ssh=Path(directory)/'ssh';ssh.touch()
+            profile.write_text(json.dumps({'ssh_config':str(ssh),'standalone':True}))
+            self.assertFalse(manager.config(profile)['standalone'])
+            profile.write_text(json.dumps({'ssh_config':str(ssh),'deployment_mode':'standalone'}))
+            self.assertTrue(manager.config(profile)['standalone'])

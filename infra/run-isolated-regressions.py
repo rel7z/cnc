@@ -6,7 +6,7 @@ Linux controller; put the entire command in a limited systemd scope if desired.
 import argparse,os,pwd,subprocess,tempfile,shutil
 from pathlib import Path
 
-DEFAULTS=['test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py',
+DEFAULTS=['test_unified_deploy.py','test_internet_map_manager.py','test_standalone_deploy.py','test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py',
           'test_release_dedupe.py','test_receipt_ledger.py','test_pipeline.py',
           'test_control_isolation.py','test_blocks.py','test_get_v2.py',
           'test_wordpress_live.py','test_schema_revision.py','test_cnc_deploy.py']

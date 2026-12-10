@@ -288,7 +288,11 @@ class GetIntegrationTests(unittest.TestCase):
                     response=await http.post('/api/v2/deployments',json=payload,headers=admin);self.assertEqual(response.status,400)
                     self.db.execute("INSERT INTO get_deploy_hosts(worker_id,private_ip) VALUES ('deploy-worker','10.104.0.3')")
                     response=await http.post('/api/v2/deployments',json=dict(payload,parallelism=3),headers=admin);self.assertEqual(response.status,400)
+                    request_id=str(uuid4());payload['request_id']=request_id
                     response=await http.post('/api/v2/deployments',json=payload,headers=admin);self.assertEqual(response.status,202,await response.text());job=await response.json()
+                    response=await http.post('/api/v2/deployments',json=payload,headers=admin);self.assertEqual(response.status,202,await response.text());self.assertEqual((await response.json())['id'],job['id'])
+                    response=await http.post('/api/v2/deployments',json=dict(payload,parallelism=1),headers=admin);self.assertEqual(response.status,400)
+                    payload.pop('request_id')
                     response=await http.post('/api/v2/deployments',json=payload,headers=admin);self.assertEqual(response.status,400)
                     response=await http.get('/api/v2/deployments/'+job['id'],headers=admin);result=await response.json()
                     self.assertEqual(result['state'],'queued');self.assertEqual(result['workers'][0]['worker_id'],'deploy-worker')
@@ -296,6 +300,18 @@ class GetIntegrationTests(unittest.TestCase):
                     response=await http.get('/api/v2/deployments/hosts',headers=admin);self.assertEqual((await response.json())['items'][0]['private_ip'],'10.104.0.3')
             finally:pool.close()
         asyncio.run(exercise())
+
+    def test_deployment_request_identity_with_dict_rows(self):
+        from get_control import deploy,store
+        import psycopg.rows
+        worker='idempotent-worker';store.register_worker(self.db,worker)
+        self.db.execute("INSERT INTO get_deploy_hosts(worker_id,private_ip) VALUES(%s,'10.104.0.3')",(worker,))
+        digest='a'*64;deploy.register_artifact(self.db,digest,64);request_id=str(uuid4())
+        self.db.row_factory=psycopg.rows.dict_row
+        first=deploy.queue(self.db,digest,[worker],2,request_id)
+        self.assertEqual(deploy.queue(self.db,digest,[worker],2,request_id),first)
+        with self.assertRaisesRegex(ValueError,'reused'):deploy.queue(self.db,'b'*64,[worker],2,request_id)
+        self.assertEqual(self.db.execute('SELECT count(*) AS n FROM get_deployments').fetchone()['n'],1)
 
     def test_commoncrawl_acquisition_queue_bounds_and_dedup(self):
         from get_control import acquisition

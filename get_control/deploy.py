@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from uuid import uuid4
+from uuid import UUID,uuid4
 
 MAX_ARTIFACT = 32 << 20
 SHA = re.compile(r'^[0-9a-f]{64}$')
@@ -34,13 +34,22 @@ def register_artifact(db, digest, size):
     return dict(sha256=digest,size_bytes=size)
 
 
-def queue(db, digest, workers, parallelism=2):
+def queue(db, digest, workers, parallelism=2,request_id=None):
     if not isinstance(digest,str) or not SHA.fullmatch(digest):raise ValueError('Invalid artifact SHA256')
     if not isinstance(workers,list) or not workers or len(workers)>64 or any(not isinstance(w,str) for w in workers):
         raise ValueError('Select 1..64 configured workers')
     workers=sorted(set(workers))
     if type(parallelism) is not int or not 1<=parallelism<=2:raise ValueError('Parallelism must be 1 or 2')
+    ident=UUID(str(request_id)) if request_id is not None else uuid4()
     with db.transaction():
+        if request_id is not None:
+            db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('map-deployment:'+str(ident),))
+            prior=db.execute('SELECT artifact_sha256,parallelism,state FROM get_deployments WHERE id=%s',(ident,)).fetchone()
+            if prior:
+                if isinstance(prior,dict):prior=tuple(prior[k] for k in ('artifact_sha256','parallelism','state'))
+                previous=[r['worker_id'] if isinstance(r,dict) else r[0] for r in db.execute('SELECT worker_id FROM get_deployment_targets WHERE deployment_id=%s ORDER BY worker_id',(ident,)).fetchall()]
+                if prior[0]!=digest or prior[1]!=parallelism or previous!=workers:raise ValueError('Deployment request ID reused with different parameters')
+                return dict(id=str(ident),state=prior[2],artifact_sha256=digest,worker_ids=workers)
         if not db.execute('SELECT 1 FROM get_artifacts WHERE sha256=%s',(digest,)).fetchone():raise ValueError('Unknown artifact')
         found=db.execute('''SELECT w.id FROM get_workers w JOIN get_deploy_hosts h ON h.worker_id=w.id
             WHERE w.id=ANY(%s) AND NOT w.revoked AND h.enabled ORDER BY w.id FOR UPDATE OF w''',(workers,)).fetchall()
@@ -48,7 +57,6 @@ def queue(db, digest, workers, parallelism=2):
         busy=db.execute('''SELECT 1 FROM get_deployment_targets t JOIN get_deployments d ON d.id=t.deployment_id
             WHERE t.worker_id=ANY(%s) AND d.state IN ('queued','running') LIMIT 1''',(workers,)).fetchone()
         if busy:raise ValueError('A selected worker already has an active deployment')
-        ident=uuid4()
         db.execute('INSERT INTO get_deployments(id,artifact_sha256,parallelism,state) VALUES (%s,%s,%s,\'queued\')',(ident,digest,parallelism))
         with db.cursor() as cursor:cursor.executemany('INSERT INTO get_deployment_targets(deployment_id,worker_id,state) VALUES (%s,%s,\'pending\')',[(ident,w) for w in workers])
     return dict(id=str(ident),state='queued',artifact_sha256=digest,worker_ids=workers)

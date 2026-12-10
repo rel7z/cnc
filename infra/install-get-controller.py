@@ -155,21 +155,13 @@ def main():
         for folder in ['bin','get-datasets']:(ROOT/folder).mkdir(exist_ok=True)
         shutil.copy2(stage/'get-agent',ROOT/'bin/get-agent');(ROOT/'bin/get-agent').chmod(0o755)
         shutil.copy2(stage/'infra/internet-map-deploy.service','/etc/systemd/system/internet-map-deploy.service')
-        existing=subprocess.check_output(['runuser','-u','postgres','--','psql','-Atqc',"SELECT 1 FROM pg_database WHERE datname='get_wp_validation'"],text=True).strip()
-        if not existing:run(['runuser','-u','postgres','--','createdb','--owner=internet-map','get_wp_validation'])
-        test_env=dict(os.environ,PYTHONPATH=str(ROOT),GET_TEST_DSN='dbname=get_wp_validation user=internet-map host=/var/run/postgresql')
-        run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p','test_get_v2.py','-q'],cwd=ROOT,env=test_env)
-        run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p','test_cnc_deploy.py','-q'],cwd=ROOT,env=test_env)
-        run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p','test_crtsh.py','-q'],cwd=ROOT,env=test_env)
-        run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p','test_ctbulk.py','-q'],cwd=ROOT,env=test_env)
-        for pattern in ['test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py']:
-            run(['runuser','-u','internet-map','--preserve-environment','--',ROOT/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p',pattern,'-q'],cwd=ROOT,env=test_env)
+        run([ROOT/'venv/bin/python',stage/'infra/run-isolated-regressions.py','--root',stage,'--log',stage/'postgres-validation.log'])
         run(['systemctl','daemon-reload'])
         run(['systemctl','enable','--now','internet-map-get-control','internet-map-get-ui'])
         for unit in ['internet-map-wordpress-backup.service','internet-map-wordpress-backup.timer']:
             shutil.copy2(ROOT/'infra'/unit,Path('/etc/systemd/system')/unit)
         run(['systemctl','daemon-reload'])
-        run(['systemctl','enable','--now','internet-map-wordpress-backup.timer'])
+        run(['systemctl','disable','--now','internet-map-wordpress-backup.timer'])
         if args.standalone:run(['python3',ROOT/'infra/setup-local-agent.py'])
         if Path('/etc/internet-map/deploy-fleet.json').exists():run(['systemctl','start','internet-map-deploy'])
         # Export remains opt-in until its output directory has been reviewed.

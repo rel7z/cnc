@@ -241,7 +241,7 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,le
     async def deployments(request):
         if request.method=='POST':
             body=request['body']
-            return json_response(await operate(deploy.queue,body.get('sha256'),body.get('worker_ids'),body.get('parallelism',2)),202)
+            return json_response(await operate(deploy.queue,body.get('sha256'),body.get('worker_ids'),body.get('parallelism',2),body.get('request_id')),202)
         if 'id' in request.match_info:
             ident=UUID(request.match_info['id'])
             item=await query('SELECT * FROM get_deployments WHERE id=%s',(ident,),True)
