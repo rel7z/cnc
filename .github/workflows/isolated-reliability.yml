@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/internet-map-single-file-recovery]
+    paths-ignore: ['docs/**']
 permissions:
   contents: read
 concurrency:
@@ -34,3 +35,22 @@ jobs:
         with:
           name: isolated-linux-logs
           path: /tmp/imap-ci-artifacts
+  two-hour-durability:
+    needs: disposable-vm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare isolated cluster dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv postgresql-16
+          python3 -m venv /tmp/imap-soak-venv
+          /tmp/imap-soak-venv/bin/pip install 'psycopg[binary,pool]>=3.2,<4' 'aiohttp>=3.10,<4' 'boto3>=1.35,<2'
+      - name: Two-hour synthetic durability soak
+        run: /tmp/imap-soak-venv/bin/python infra/soak-isolated-cluster.py --seconds 7200 --report /tmp/imap-soak-artifacts/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-hour-durability
+          path: /tmp/imap-soak-artifacts

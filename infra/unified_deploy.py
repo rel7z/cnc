@@ -216,7 +216,7 @@ class Backend:
             if self.manager.api(self.cfg,'health').get('status')!='ready':return False
             version=json.loads(self.manager.remote(self.cfg,"import json,urllib.request;from pathlib import Path;p=(Path('/opt/internet-map/get_control').resolve().parent/'receipt.json');response=urllib.request.urlopen('http://127.0.0.1:3501/',timeout=5);print(json.dumps({'release':json.loads(p.read_text()).get('release') if p.exists() else None,'ui_status':response.status}))"))
             if version.get('release')!=self.cfg.get('_map_release_sha') or version.get('ui_status')!=200:return False
-            return all(health.get(unit)=='active' for unit in ['internet-map-get-control','internet-map-get-ui'])
+            return all(health.get(unit)=='active' for unit in ['internet-map-get-control','internet-map-get-ui','internet-map-campaign-scheduler'])
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,self.manager.ManagerError):return False
     def workers_ok(self):
         try:

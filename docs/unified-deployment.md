@@ -83,3 +83,29 @@ CI is isolated to disposable Ubuntu runners and local synthetic fixtures. This
 source release does not deploy to the locked provider account or restore an
 expired Google session by itself. Actual provider access and Google consent
 remain requirements before a production deployment can be reported ready.
+
+## Continuous dispatcher
+
+The installed discovery service selects `managed_dispatch=true`. CC/CT source
+processes only commit prepared inputs and checkpoints; the separate
+`internet-map-campaign-scheduler` service releases work every half second. It
+makes no provider/download requests. Source transactions no longer hold the
+campaign control row while importing domains: the counter update happens at
+the end, allowing already prepared inputs to dispatch while a source is slow.
+
+Runtime dispatch needs one available worker, not the full provisioned pool.
+Partial corpora are sealed and released without waiting for a 50-million-host
+threshold. A slow earlier corpus does not prevent a later prepared pack from
+running. Lease sizes distribute available input over the current workers, with
+at most 5,000 hosts per continuous block. Older API clients keep their original
+staging behavior until the installed service selects the new mode.
+
+If capacity admission needs a measurement, the scheduler creates exactly one
+1,000-host sample from existing input, waits for its committed projection, then
+measures and retries the held release automatically. Creating this sample is
+outside the larger dispatch transaction so a capacity refusal cannot roll it
+back. Explicitly paused/stopped work is never silently restarted.
+
+Discovery telemetry is bounded and nonblocking. The UI displays dispatcher and
+source progress alongside result storage/export. A CPU or disk hold remains a
+visible resource condition; it does not discard input, results or worker spool.

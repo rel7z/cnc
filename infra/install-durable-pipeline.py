@@ -67,16 +67,16 @@ for name in ['get_control','get_engine','infra','web','s3_datasets.py']:
  elif current.is_file():
   previous=stage/('previous-'+name);shutil.copy2(current,previous);old[name]=str(previous)
  else:raise RuntimeError('Unexpected release artifact layout: '+name)
-units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service','internet-map-result-cleanup.service','internet-map-cold-archive@.service','internet-map-disk-reclaim.service','internet-map-disk-reclaim.timer','internet-map-progress-monitor.service','internet-map-receipt-backfill.service']
+units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service','internet-map-campaign-scheduler.service','internet-map-result-cleanup.service','internet-map-cold-archive@.service','internet-map-disk-reclaim.service','internet-map-disk-reclaim.timer','internet-map-progress-monitor.service','internet-map-receipt-backfill.service']
 unit_rollback=stage/('previous-units-'+str(time.time_ns()));unit_rollback.mkdir(exist_ok=True)
 for unit in units:
  current=Path('/etc/systemd/system')/unit
  if current.exists():shutil.copy2(current,unit_rollback/unit)
-campaign_active=subprocess.run(['systemctl','is-active','--quiet','internet-map-wordpress-campaign']).returncode==0
+campaign_active=subprocess.run(['systemctl','is-active','--quiet','internet-map-wordpress-campaign','internet-map-campaign-scheduler']).returncode==0
 receipt={'release':a.sha256,'old_links':old,'enabled':False,'time':time.time(),'worker_changed':worker_changed,'ui_changed':ui_changed};rollback_file=stage/('rollback-'+str(time.time_ns())+'.json');rollback_file.write_text(json.dumps(receipt));rollback_file.chmod(0o600)
 storage_services=['internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer','internet-map-disk-reclaim.service','internet-map-progress-monitor','internet-map-receipt-backfill']
 storage_was_active=[name for name in storage_services if subprocess.check_output(['systemctl','show','-p','ActiveState','--value',name],text=True).strip() in ('active','activating','deactivating')]
-app_services=['internet-map-get-control','internet-map-get-ui','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive','internet-map-wordpress-campaign']
+app_services=['internet-map-get-control','internet-map-get-ui','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive','internet-map-wordpress-campaign','internet-map-campaign-scheduler']
 app_was_active=[name for name in app_services if subprocess.check_output(['systemctl','show','-p','ActiveState','--value',name],text=True).strip() in ('active','activating','deactivating')]
 binary_backup=None
 admission_drop=Path('/etc/systemd/system/internet-map-get-control.service.d/30-durable-admission.conf')
@@ -90,12 +90,12 @@ try:
  code="from get_control.schema import initialize;import psycopg;db=psycopg.connect('dbname=internet_map_get user=internet-map host=/var/run/postgresql',autocommit=True);db.execute(\"SET lock_timeout='15s'\");initialize(db)"
  subprocess.run(['runuser','-u','internet-map','--',root/'venv/bin/python','-c',code],cwd=root,check=True)
  subprocess.run(['runuser','-u','internet-map','--','psql','-X','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',"INSERT INTO get_storage_progress(name,detail) SELECT 'baseline_'||c.relname,jsonb_build_object('bytes',pg_total_relation_size(c.oid),'rows',greatest(c.reltuples,1)) FROM pg_class c WHERE c.oid IN ('get_results'::regclass,'get_pipeline_inbox'::regclass,'get_dataset_domains'::regclass) ON CONFLICT DO NOTHING"],check=True,stdout=subprocess.DEVNULL)
- units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service','internet-map-result-cleanup.service','internet-map-cold-archive@.service','internet-map-disk-reclaim.service','internet-map-disk-reclaim.timer','internet-map-progress-monitor.service','internet-map-receipt-backfill.service']
+ units=['internet-map-ingest.service','internet-map-projector@.service','internet-map-result-archive.service','internet-map-wordpress-campaign.service','internet-map-campaign-scheduler.service','internet-map-result-cleanup.service','internet-map-cold-archive@.service','internet-map-disk-reclaim.service','internet-map-disk-reclaim.timer','internet-map-progress-monitor.service','internet-map-receipt-backfill.service']
  for unit in units:shutil.copy2(stage/'infra'/unit,Path('/etc/systemd/system')/unit)
  drop=Path('/etc/systemd/system/internet-map-get-control.service.d');drop.mkdir(exist_ok=True)
  (drop/'30-durable-admission.conf').write_text('[Service]\nEnvironment=GET_INGEST_URL=http://127.0.0.1:3511\n')
  guard=root/'bin/reader-guard.py';shutil.copy2(stage/'get_control/reader_guard.py',guard);guard.chmod(0o755)
- for service in ['internet-map-get-control','internet-map-ingest','internet-map-projector@','internet-map-result-archive','internet-map-result-cleanup','internet-map-cold-archive@','internet-map-wordpress-campaign','internet-map-receipt-backfill']:
+ for service in ['internet-map-get-control','internet-map-ingest','internet-map-projector@','internet-map-result-archive','internet-map-result-cleanup','internet-map-cold-archive@','internet-map-wordpress-campaign','internet-map-campaign-scheduler','internet-map-receipt-backfill']:
   directory=Path('/etc/systemd/system')/(service+'.service.d');directory.mkdir(exist_ok=True)
   (directory/'40-reader-floor.conf').write_text('[Service]\nExecStartPre=/opt/internet-map/venv/bin/python /opt/internet-map/bin/reader-guard.py\n')
  subprocess.run(['systemctl','daemon-reload'],check=True)
@@ -116,13 +116,13 @@ try:
   temporary_binary=binary.with_name('.get-agent-'+a.sha256[:12]);shutil.copy2(stage/'get-agent',temporary_binary);temporary_binary.chmod(0o755);os.replace(temporary_binary,binary)
  subprocess.run(['systemctl','start','internet-map-get-control']+(['internet-map-get-ui'] if ui_changed else []),check=True)
  if not a.defer_storage_activation:subprocess.run(['systemctl','enable','--now','internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer','internet-map-progress-monitor.service'],check=True)
- if campaign_active:subprocess.run(['systemctl','restart','internet-map-wordpress-campaign'],check=True)
- subprocess.run(['systemctl','enable','--now','internet-map-progress-monitor'],check=True)
+ if campaign_active:subprocess.run(['systemctl','restart','internet-map-wordpress-campaign','internet-map-campaign-scheduler'],check=True)
+ subprocess.run(['systemctl','enable','--now','internet-map-progress-monitor','internet-map-campaign-scheduler'],check=True)
  if 'internet-map-receipt-backfill' in storage_was_active:subprocess.run(['systemctl','start','internet-map-receipt-backfill'],check=True)
  receipt.update(enabled=True,agent_sha256=hashlib.sha256(binary.read_bytes()).hexdigest());(stage/'receipt.json').write_text(json.dumps(receipt,indent=2))
  print(json.dumps(receipt),flush=True)
 except BaseException:
- subprocess.run(['systemctl','stop','internet-map-progress-monitor','internet-map-receipt-backfill'],check=False)
+ subprocess.run(['systemctl','stop','internet-map-progress-monitor','internet-map-campaign-scheduler','internet-map-receipt-backfill'],check=False)
  subprocess.run(['systemctl','stop','internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer','internet-map-progress-monitor.service','internet-map-receipt-backfill.service'],check=False)
  subprocess.run(['systemctl','stop','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive'],check=False)
  for name,target in old.items():

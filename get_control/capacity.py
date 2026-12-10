@@ -66,10 +66,47 @@ def release_wait(db,root='/var/lib/internet-map'):
     if not pending or not pending[0]:return False
     if pending[1] is None:
         canary=db.execute("SELECT r.id FROM get_runs r JOIN get_run_commits c ON c.run_id=r.id WHERE r.state='completed' AND c.persisted_terminal BETWEEN 1000 AND 100000 AND NOT EXISTS(SELECT 1 FROM get_journal_rows e WHERE e.run_id=r.id AND e.state!='projected') ORDER BY r.finished_at DESC LIMIT 1").fetchone()
-        if not canary:return False
+        if not canary:
+            try:seed_canary(db)
+            except CapacityHeld:return False
+            return False
         measure(db,canary[0])
     try:check(db,int(pending[0]['hosts']),root)
     except CapacityHeld:return False
     db.execute("UPDATE get_wp_campaign SET state='running',error=NULL,updated_at=now() WHERE state='waiting_capacity' AND id=1")
     db.execute("DELETE FROM get_storage_progress WHERE name='capacity_wait'")
     return True
+
+
+def seed_canary(db):
+    """Create one small sample automatically; never reset the held full run.
+
+    Runs in its own transaction, before dispatch retries. This avoids creating
+    a canary inside the larger transaction that CapacityHeld will roll back.
+    """
+    from uuid import UUID
+    from . import blocks,campaign
+    with db.transaction():
+        enabled,sample=db.execute('SELECT enabled,sample FROM get_capacity_policy WHERE id=1 FOR UPDATE').fetchone()
+        if not enabled or sample is not None:return None
+        setting=db.execute('SELECT worker,state FROM get_wp_campaign WHERE id=1 FOR SHARE').fetchone()
+        if not setting or setting[1] not in ('running','waiting_capacity'):return None
+        previous=db.execute("SELECT detail FROM get_storage_progress WHERE name='capacity_canary'").fetchone()
+        if previous:
+            run=UUID(previous[0]['run_id'])
+            state=db.execute('SELECT state FROM get_runs WHERE id=%s',(run,)).fetchone()
+            if state and state[0] not in ('stopped',):return str(run)
+            # A human stop is intentional; do not create replacement work.
+            return None
+        dataset=db.execute("""SELECT d.id FROM get_datasets d WHERE d.state IN ('ready','uploading') AND d.unique_domains>=1000
+            AND (EXISTS(SELECT 1 FROM get_wp_campaign_corpora c WHERE c.dataset_id=d.id AND c.state IN ('ready','collecting'))
+             OR EXISTS(SELECT 1 FROM get_wp_campaign_batches b WHERE b.dataset_id=d.id AND b.prepared AND b.run_id IS NULL))
+            ORDER BY d.created_at,d.id LIMIT 1""").fetchone()
+        if not dataset:return None
+        db.execute("UPDATE get_wp_campaign_corpora SET state='ready',target=hosts WHERE dataset_id=%s AND state='collecting'",(dataset[0],))
+        db.execute("UPDATE get_datasets SET state='ready' WHERE id=%s",(dataset[0],))
+        count,through=db.execute('SELECT count(*),max(id) FROM (SELECT id FROM get_dataset_domains WHERE dataset_id=%s ORDER BY id LIMIT 1000) m',(dataset[0],)).fetchone()
+        if count!=1000:return None
+        run=blocks.create_run(db,'Automatic capacity sample · 1000 hosts',[str(dataset[0])],campaign.worker_ids(setting[0]),ranges={str(dataset[0]):{'after':0,'through':through}},size=250)
+        db.execute("INSERT INTO get_storage_progress(name,detail) VALUES('capacity_canary',%s::jsonb)",(json.dumps({'run_id':run,'dataset_id':str(dataset[0]),'hosts':1000}),))
+        return run

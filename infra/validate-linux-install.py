@@ -58,7 +58,7 @@ def main():
     break
    if time.monotonic()>deadline:raise AssertionError('Detached installer deadline exceeded')
    time.sleep(.5)
-  assert dispatch()==install_unit,'Committed installation was needlessly repeated'
+  assert dispatch() is None,'Committed installation was needlessly repeated'
   wait_health()
   run('systemctl','start','internet-map-result-cleanup')
   run(sys.executable,root/'infra/activate-compact-storage.py')

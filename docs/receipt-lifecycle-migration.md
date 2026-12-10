@@ -64,8 +64,9 @@ No successful archive means no pruning.
 - Capacity admission uses observed attempts/terminal ratio, ledger and inventory
   cost, bounded resident detail, 20% variable headroom and a 40 GiB free reserve.
   Existing runs are not reset. Without a sample, only a <=1,000-host canary is
-  admitted. Finish and measure a 1,000-host canary before releasing a large corpus;
-  `waiting_capacity` is intentional and must not trigger watchdog restarts.
+  admitted. The continuous scheduler creates and measures one 1,000-host canary
+  automatically before retrying a large corpus. `waiting_capacity` must not
+  trigger watchdog restarts or reset existing work.
 - `get_control.index_maintenance.audit/maintain` targets only the known
   unassigned-claim partial index. Rebuild requires measured >4x bloat, sufficient
   temporary space, ownership and a 24-hour cooldown; uses REINDEX CONCURRENTLY.

@@ -561,3 +561,6 @@ CREATE TABLE IF NOT EXISTS get_capacity_policy(id integer PRIMARY KEY CHECK(id=1
 INSERT INTO get_capacity_policy(id) VALUES(1) ON CONFLICT DO NOTHING;
 
 ALTER TABLE get_pipeline_receipts ADD COLUMN IF NOT EXISTS origin_pipeline boolean NOT NULL DEFAULT true;
+
+-- Continuous dispatcher owns run release; discovery only commits prepared inputs.
+ALTER TABLE get_wp_campaign ADD COLUMN IF NOT EXISTS managed_dispatch boolean NOT NULL DEFAULT false;

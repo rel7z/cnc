@@ -1,0 +1,26 @@
+[Unit]
+Description=Internet Map continuous independent dispatcher
+After=postgresql@16-main.service internet-map-get-control.service
+StartLimitIntervalSec=0
+[Service]
+User=internet-map
+WorkingDirectory=/opt/internet-map
+EnvironmentFile=/etc/internet-map/control.env
+ExecStartPre=/usr/bin/pg_isready -q -t 5 -d internet_map_get
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.campaign_scheduler
+Restart=always
+RestartSec=3
+WatchdogSec=60
+NotifyAccess=main
+TimeoutAbortSec=5
+TimeoutStopSec=20
+MemoryMax=256M
+Nice=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/internet-map
+UMask=0077
+[Install]
+WantedBy=multi-user.target

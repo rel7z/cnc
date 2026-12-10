@@ -93,7 +93,7 @@ interfaces=json.loads(subprocess.check_output(['ip','-j','-4','addr','show'],tex
 ips=[a['local'] for i in interfaces for a in i.get('addr_info',[]) if a.get('family')=='inet' and ipaddress.ip_address(a['local']).is_private and not ipaddress.ip_address(a['local']).is_loopback]
 ips.sort(key=lambda x:(not x.startswith('10.'),x))
 result={'controller_private_ip':ips[0] if ips else None,'engine_installed':Path('/etc/internet-map/control.env').exists()}
-for unit in ['internet-map-get-control','internet-map-get-ui','internet-map-deploy']:
+for unit in ['internet-map-get-control','internet-map-get-ui','internet-map-campaign-scheduler','internet-map-deploy']:
  p=subprocess.run(['systemctl','is-active',unit],capture_output=True,text=True);result[unit]=p.stdout.strip()
 if ips:
  origin='http://'+ips[0]+':8080';result['cnc_origin']=origin
@@ -116,7 +116,7 @@ def package_paths(repo,cnc):
         for p in (repo/folder).iterdir():
             if p.suffix in ('.py','.go','.sql','.mod','.sum','.service','.timer'):include(p,str(p.relative_to(repo)))
     include(repo/'s3_datasets.py','s3_datasets.py')
-    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py','test_pipeline.py','test_control_isolation.py','test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_receipt_ledger.py','test_unified_deploy.py','test_internet_map_manager.py','test_standalone_deploy.py','test_pipeline_v4.py','test_progress_recovery.py']:include(repo/'tests'/name,'tests/'+name)
+    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py','test_pipeline.py','test_control_isolation.py','test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_receipt_ledger.py','test_unified_deploy.py','test_internet_map_manager.py','test_standalone_deploy.py','test_pipeline_v4.py','test_progress_recovery.py','test_continuous_scheduler.py']:include(repo/'tests'/name,'tests/'+name)
     for base,dirs,names in os.walk(repo/'web'):
         dirs[:]=[d for d in dirs if not d.startswith('.') and d not in ('node_modules','archive','__pycache__') and not (Path(base)/d).is_symlink()]
         for name in names:
@@ -223,8 +223,11 @@ launcher.chmod(0o700)
 unit='internet-map-install-'+b['sha256'][:20]
 state=dict(line.split('=',1) for line in subprocess.check_output(['systemctl','show',unit,'-p','LoadState','-p','ActiveState','-p','Result'],text=True).splitlines() if '=' in line)
 receipt=Path('/opt/internet-map/get_control').resolve().parent/'receipt.json'
-try:installed=json.loads(receipt.read_text()).get('release')==b['sha256']
+try:
+ metadata=json.loads(receipt.read_text());installed=metadata.get('release')==b['sha256'] and metadata.get('enabled') is True
 except (OSError,ValueError):installed=False
+if installed and state.get('ActiveState') not in ('active','activating'):
+ print(json.dumps({'unit':None,'installed':True}));sys.exit(0)
 if state.get('LoadState')=='loaded' and (state.get('ActiveState') in ('active','activating') or installed and state.get('Result')=='success' and state.get('ActiveState')=='inactive'):
  print(json.dumps({'unit':unit}));sys.exit(0)
 if state.get('LoadState')=='loaded':unit+='-'+b['nonce']
@@ -232,8 +235,8 @@ subprocess.run(['systemd-run','--unit='+unit,'--property=Nice=10','--property=Me
 print(json.dumps({'unit':unit}))
 '''
         unit=json.loads(remote(cfg,source,{'archive':target,'sha256':digest,'nonce':uuid.uuid4().hex[:6],'standalone':cfg.get('standalone',False)}))['unit']
-        print('Server installation job:',unit,flush=True);last=''
-        while True:
+        print('Server installation job: '+unit if unit else 'Expected controller release is already committed; installation skipped',flush=True);last=''
+        while unit:
             state=json.loads(remote(cfg,"""
 import json,subprocess,sys
 b=json.load(sys.stdin);unit=b['unit']

@@ -1,7 +1,7 @@
 [Unit]
 Description=Standalone Common Crawl and crt.sh WordPress campaign
 After=postgresql@16-main.service network-online.target internet-map-get-control.service internet-map-get-agent.service
-Wants=network-online.target
+Wants=network-online.target internet-map-campaign-scheduler.service
 [Service]
 ExecStartPre=/usr/bin/pg_isready -q -t 5 -d internet_map_get
 User=internet-map

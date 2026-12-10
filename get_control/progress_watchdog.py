@@ -6,7 +6,7 @@ from .progress import Monitor,Sample
 from .service_health import Health,configure,statuses
 
 ROOT=Path('/var/lib/internet-map')
-LOCAL_UNITS={'admission':'internet-map-ingest','archive':'internet-map-result-archive','cleanup':'internet-map-result-cleanup','publication':'internet-map-wordpress-export'}
+LOCAL_UNITS={'dispatch':'internet-map-campaign-scheduler','admission':'internet-map-ingest','archive':'internet-map-result-archive','cleanup':'internet-map-result-cleanup','publication':'internet-map-wordpress-export'}
 
 
 def cnc(path,body=None):
@@ -31,7 +31,7 @@ def samples(db,root=ROOT,now=None):
     for name,(metrics,heartbeat) in workers.items():
         if not name.startswith('get-'):continue
         raw=name[4:];fresh=heartbeat is not None and now-float(heartbeat)<30
-        ready=core and raw in core
+        ready=fresh or raw in core
         backlog=int(metrics.get('local_queue_depth',0))+int(metrics.get('active',0))
         queued=db.execute("""SELECT 1 FROM get_runs r JOIN get_run_datasets d ON d.run_id=r.id
             WHERE r.state='running' AND NOT d.exhausted
@@ -43,6 +43,10 @@ def samples(db,root=ROOT,now=None):
         if not fresh:reason=intentional or pressure
         output.append(Sample('worker:'+raw,float(metrics.get('completed_total',0)),backlog,available=bool(ready),wait_reason=reason))
         spool+=int(metrics.get('spool_pending',0))
+    released=db.execute("SELECT cursor FROM get_storage_progress WHERE name='continuous_dispatch'").fetchone()
+    waiting=db.execute("""SELECT EXISTS(SELECT 1 FROM get_wp_campaign_batches b JOIN get_datasets d ON d.id=b.dataset_id WHERE b.prepared AND b.run_id IS NULL AND NOT b.corpus_merged AND d.state='ready')
+        OR EXISTS(SELECT 1 FROM get_wp_campaign_corpora WHERE state IN ('ready','collecting') AND hosts>0)""").fetchone()[0]
+    output.append(Sample('dispatch',released[0] if released else 0,int(waiting),available=any(heartbeat and now-float(heartbeat)<30 for _,heartbeat in workers.values()),wait_reason=intentional or pressure))
     admitted=db.execute('SELECT extract(epoch FROM max(second)) FROM get_admission_seconds').fetchone()[0]
     output.append(Sample('admission',float(admitted or 0),spool,wait_reason=pressure))
     for worker in range(4):
@@ -129,6 +133,12 @@ def main():
             if report.get('recover'):
                 try:recover(sample.stage)
                 except Exception as error:report['recovery_error']=type(error).__name__
+        # Source children own their own recovery. Publish their current
+        # statuses here without issuing a second restart from this monitor.
+        discovery=statuses(ROOT/'service-health').get('campaign',{}).get('progress') or {}
+        if isinstance(discovery,dict):
+            for name,value in discovery.items():
+                if name in ('cc','ct') and isinstance(value,dict):reports.append(dict(value,stage='source-'+name))
         monitor.save()
         target=ROOT/'progress.json';fd,name=tempfile.mkstemp(prefix='.status-',dir=ROOT)
         try:

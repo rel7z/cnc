@@ -50,7 +50,12 @@ def claim(db,owner):
         if db.execute('SELECT state FROM get_wp_campaign WHERE id=1').fetchone()[0]!='running':return None
         # Collection yields to the primary GET run once the first corpus is ready.
         # All eight coresets are available for scan; resume collection after it.
-        if db.execute("SELECT 1 FROM get_wp_campaign_corpora WHERE state IN ('ready','running') LIMIT 1").fetchone():return None
+        if campaign.managed_dispatch(db):
+            resources=db.execute('SELECT resources FROM get_workers WHERE id=%s',(owner,)).fetchone()[0] or {}
+            if resources.get('cpu_percent',0)>90:return None
+            available=resources.get('available_memory_bytes',0)
+            if available and available<320*1024**2:return None
+        elif db.execute("SELECT 1 FROM get_wp_campaign_corpora WHERE state IN ('ready','running') LIMIT 1").fetchone():return None
         row=db.execute("""SELECT id,kind,source_id,seed,generation FROM get_collection_jobs
             WHERE ((state='ready' AND retry_at<=now()) OR (state='leased' AND expires_at<=now()))
             ORDER BY CASE WHEN kind='crtsh' THEN 0 ELSE 1 END,id FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()

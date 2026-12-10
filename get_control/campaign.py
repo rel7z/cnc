@@ -67,10 +67,12 @@ def worker_ids(worker):
     return None if worker=='all' else [worker]
 
 
-def configure(db,worker,target=10000000,canary=1000,batch=50000,allow_worker_change=False,collect_before_scan=None):
+def configure(db,worker,target=10000000,canary=1000,batch=50000,allow_worker_change=False,collect_before_scan=None,managed=None):
+    if managed is not None and type(managed) is not bool:raise ValueError('Invalid dispatch mode')
     if not 1<=target<=100000000 or not 1<=canary<=batch<=100000:raise ValueError('Invalid campaign limits')
     if collect_before_scan is not None and (type(collect_before_scan) is not int or not 0<=collect_before_scan<=1000000000):raise ValueError('Invalid candidate collection target')
-    db.execute(SCHEMA)
+    from .schema import initialize
+    initialize(db)
     with db.transaction():
         old=db.execute('SELECT worker,target,canary_size,batch_size FROM get_wp_campaign WHERE id=1 FOR UPDATE').fetchone()
         if old:
@@ -84,6 +86,8 @@ def configure(db,worker,target=10000000,canary=1000,batch=50000,allow_worker_cha
                     db.execute("UPDATE get_runs SET policy=policy||%s::jsonb WHERE state IN ('running','paused') AND id IN (SELECT run_id FROM get_wp_campaign_batches UNION SELECT run_id FROM get_wp_campaign_corpora)",(json.dumps({'worker_ids':[worker]}),))
                 logging.info('Campaign worker selector changed %s -> %s; source cursors and completed runs preserved',old[0],worker)
         db.execute('INSERT INTO get_wp_campaign(id,target,worker,canary_size,batch_size) VALUES (1,%s,%s,%s,%s) ON CONFLICT DO NOTHING',(target,worker,canary,batch))
+        if managed is not None:
+            db.execute("UPDATE get_wp_campaign SET managed_dispatch=%s,state=CASE WHEN %s AND state='canary_failed' THEN 'running' ELSE state END WHERE id=1",(managed,managed))
         if collect_before_scan is not None:
             db.execute('UPDATE get_wp_campaign SET collect_before_scan=%s WHERE id=1',(collect_before_scan,))
         if not collection_ready(db):
@@ -112,13 +116,26 @@ def initialize_claim_count(db):
         if not initialized:db.execute('UPDATE get_wp_campaign SET collected_hosts=%s,collected_initialized=true WHERE id=1',(total+current-before,))
 
 
+def managed_dispatch(db):
+    row=db.execute('SELECT managed_dispatch FROM get_wp_campaign WHERE id=1').fetchone()
+    return bool(row and row[0])
+
+
+def available_workers(db,worker):
+    if worker!='all':return 1
+    return db.execute("SELECT count(*) FROM get_workers WHERE NOT revoked AND heartbeat_at>now()-interval '30 seconds' AND resources->>'protocol'='dataset_blocks_v1'").fetchone()[0]
+
+
 def collection_ready(db):
+    if managed_dispatch(db):return True
     goal=db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0]
     if not goal:return True
     return bool(db.execute("SELECT 1 FROM get_wp_campaign_corpora WHERE state IN ('ready','running') LIMIT 1").fetchone())
 
 
 def collecting_allowed(db):
+    if managed_dispatch(db):
+        return db.execute("SELECT count(*)<4 OR coalesce(bool_or(state='collecting'),false) FROM get_wp_campaign_corpora WHERE state IN ('ready','collecting')").fetchone()[0]
     if not db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0]:return True
     return db.execute("SELECT count(*)<2 OR coalesce(bool_or(state='collecting'),false) FROM get_wp_campaign_corpora WHERE state!='completed'").fetchone()[0]
 
@@ -152,41 +169,64 @@ def merge_corpus(db,batch_id,dataset):
         db.execute('UPDATE get_datasets SET unique_domains=unique_domains+%s,valid_rows=valid_rows+%s WHERE id=%s',(inserted,inserted,corpus_dataset))
 
 
+def dispatch_record(db):
+    db.execute("INSERT INTO get_storage_progress(name,cursor) VALUES('continuous_dispatch',1) ON CONFLICT(name) DO UPDATE SET cursor=get_storage_progress.cursor+1,updated_at=now()")
+
+
 def release_corpus(db,min_workers=1):
     with db.transaction():
-        worker,state=db.execute('SELECT worker,state FROM get_wp_campaign WHERE id=1 FOR UPDATE').fetchone()
+        continuous=managed_dispatch(db)
+        worker,state=db.execute('SELECT worker,state FROM get_wp_campaign WHERE id=1'+('' if continuous else ' FOR UPDATE')).fetchone()
         if state!='running':return
         db.execute("UPDATE get_wp_campaign_corpora c SET state='completed' FROM get_runs r WHERE r.id=c.run_id AND r.state='completed' AND c.state='running'")
         pending=db.execute('''SELECT b.id,b.dataset_id FROM get_wp_campaign_batches b WHERE b.prepared AND NOT b.corpus_merged AND b.run_id IS NULL ORDER BY b.id LIMIT 1 FOR UPDATE''').fetchone()
         if pending:merge_corpus(db,*pending)
-        # Exactly one GET job for the entire ready corpus; all workers share it.
-        if db.execute("SELECT 1 FROM get_wp_campaign_corpora WHERE state='running' LIMIT 1").fetchone():return
+        if continuous:
+            # A pack size is not a minimum-work barrier. Freeze the current
+            # membership snapshot and release it as soon as a worker is ready.
+            db.execute("UPDATE get_wp_campaign_corpora SET state='ready',target=hosts WHERE state='collecting' AND hosts>0")
+            pending_count=db.execute("SELECT count(*) FROM (SELECT 1 FROM get_run_datasets d JOIN get_runs r ON r.id=d.run_id WHERE r.state='running' AND NOT d.exhausted LIMIT 4) q").fetchone()[0]
+            if pending_count>=4:return
+        elif db.execute("SELECT 1 FROM get_wp_campaign_corpora WHERE state='running' LIMIT 1").fetchone():return
         if worker=='all':
             fresh=db.execute("SELECT count(*) FROM get_workers WHERE NOT revoked AND heartbeat_at>now()-interval '30 seconds' AND resources->>'protocol'='dataset_blocks_v1'").fetchone()[0]
-            if fresh<min_workers:return
-        corpus=db.execute("SELECT id,dataset_id,hosts FROM get_wp_campaign_corpora WHERE state='ready' ORDER BY id FOR UPDATE LIMIT 1").fetchone()
+            if fresh<(1 if continuous else min_workers):return
+        corpus=db.execute("SELECT id,dataset_id,hosts FROM get_wp_campaign_corpora WHERE state='ready' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1").fetchone()
         if not corpus:return
         ident,dataset,count=corpus
+        if continuous:
+            worker,state=db.execute('SELECT worker,state FROM get_wp_campaign WHERE id=1 FOR SHARE').fetchone()
+            if state!='running':return
         db.execute("UPDATE get_datasets SET state='ready' WHERE id=%s",(dataset,))
-        run=blocks.create_run(db,'WordPress scan · entire '+str(count)+' candidate corpus',[dataset],worker_ids(worker),size=50000)
+        slots=max(1,available_workers(db,worker))*2
+        size=max(64,min(5000,(count+slots-1)//slots)) if continuous else 50000
+        run=blocks.create_run(db,'WordPress scan · '+str(count)+' hosts',[dataset],worker_ids(worker),size=size)
         db.execute("UPDATE get_wp_campaign_corpora SET run_id=%s,state='running' WHERE id=%s",(run,ident))
+        if continuous:dispatch_record(db)
 
 
 def release_staged(db,min_workers=1):
+    if managed_dispatch(db):
+        with db.transaction():
+            db.execute("UPDATE get_runs SET state='running',policy=policy-'campaign_staged_pause' WHERE state='paused' AND policy->>'campaign_staged_pause'='true' AND EXISTS(SELECT 1 FROM get_wp_campaign c WHERE c.id=1 AND c.state='running')")
     if db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0]:
         if not target_gate(db):release_corpus(db,min_workers)
         return
     if not collection_ready(db) or target_gate(db):return
     worker,state=db.execute('SELECT worker,state FROM get_wp_campaign WHERE id=1').fetchone()
     if state!='running':return
+    continuous=managed_dispatch(db)
     if worker=='all':
         fresh=db.execute("SELECT count(*) FROM get_workers WHERE NOT revoked AND heartbeat_at>now()-interval '30 seconds' AND resources->>'protocol'='dataset_blocks_v1'").fetchone()[0]
-        if fresh<min_workers:return
+        if fresh<(1 if continuous else min_workers):return
     with db.transaction():
         db.execute("UPDATE get_runs SET state='running',policy=policy-'campaign_staged_pause' WHERE state='paused' AND policy->>'campaign_staged_pause'='true' AND id IN (SELECT run_id FROM get_wp_campaign_batches UNION SELECT run_id FROM get_wp_campaign_corpora)")
-    if not canary_ready(db):return
+    if not continuous and not canary_ready(db):return
     for kind in ('cc','ct'):
-        if not capacity(db,kind):continue
+        if continuous:
+            pending=db.execute("SELECT count(*) FROM (SELECT 1 FROM get_wp_campaign_batches b JOIN get_runs r ON r.id=b.run_id WHERE b.kind=%s AND r.state='running' AND EXISTS(SELECT 1 FROM get_run_datasets d WHERE d.run_id=r.id AND NOT d.exhausted) LIMIT 4) q",(kind,)).fetchone()[0]
+            if pending>=4:continue
+        elif not capacity(db,kind):continue
         with db.transaction():
             # Serialize releasing with target/config changes; the batch row and
             # new run link commit together, including after a scheduler crash.
@@ -197,8 +237,9 @@ def release_staged(db,min_workers=1):
                 ORDER BY b.id FOR UPDATE OF b SKIP LOCKED LIMIT 1''',(kind,)).fetchone()
             if row:
                 ident,dataset,count=row
-                run=blocks.create_run(db,'Staged '+kind+' WordPress homepage collection',[dataset],worker_ids(worker),size=min(5000,count))
+                run=blocks.create_run(db,'Staged '+kind+' WordPress homepage collection',[dataset],worker_ids(worker),size=max(64,min(5000,(count+max(1,available_workers(db,worker))*2-1)//(max(1,available_workers(db,worker))*2))) if continuous else min(5000,count))
                 db.execute('UPDATE get_wp_campaign_batches SET run_id=%s WHERE id=%s',(run,ident))
+                if continuous:dispatch_record(db)
 
 
 def target_gate(db):
@@ -259,7 +300,8 @@ def add_batch(db,source,after,values,consumed,eof=False):
     with db.transaction():
         row=db.execute('SELECT cursor FROM get_wp_campaign_sources WHERE id=%s FOR UPDATE',(source,)).fetchone()
         if row[0]!=after:raise ValueError('Source checkpoint changed')
-        campaign=db.execute('SELECT worker,canary_size,batch_size,state FROM get_wp_campaign WHERE id=1 FOR UPDATE').fetchone()
+        continuous=managed_dispatch(db)
+        campaign=db.execute('SELECT worker,canary_size,batch_size,state FROM get_wp_campaign WHERE id=1'+('' if continuous else ' FOR UPDATE')).fetchone()
         if campaign[3]!='running':return None
         dataset=uuid4();hosts=[];invalid=0
         for v in values:
@@ -269,12 +311,12 @@ def add_batch(db,source,after,values,consumed,eof=False):
         db.execute("INSERT INTO get_datasets(id,name,source_type,state,source_config) VALUES (%s,%s,'legacy','ready',%s::jsonb)",(dataset,'Common Crawl batch '+str(source)+':'+str(after),json.dumps(config)))
         ingest.commit_batch(db,dataset,hosts,invalid,consumed,new_only=False)
         added=claim_members(db,dataset)
-        db.execute('UPDATE get_wp_campaign SET collected_hosts=collected_hosts+%s WHERE id=1',(added,))
-        run=blocks.create_run(db,'CC WordPress homepage collection',[dataset],worker_ids(campaign[0]),size=min(5000,max(1,added))) if added and collection_ready(db) and not db.execute('SELECT collect_before_scan>0 FROM get_wp_campaign WHERE id=1').fetchone()[0] else None
+        run=blocks.create_run(db,'CC WordPress homepage collection',[dataset],worker_ids(campaign[0]),size=min(5000,max(1,added))) if added and not managed_dispatch(db) and collection_ready(db) and not db.execute('SELECT collect_before_scan>0 FROM get_wp_campaign WHERE id=1').fetchone()[0] else None
         batch_id=db.execute("INSERT INTO get_wp_campaign_batches(kind,source_id,dataset_id,run_id,prepared) VALUES ('cc',%s,%s,%s,true) RETURNING id",(source,dataset,run)).fetchone()[0]
         merge_corpus(db,batch_id,dataset)
         if added:db.execute('INSERT INTO get_wp_campaign_ct(dataset_id) VALUES (%s)',(dataset,))
         db.execute('UPDATE get_wp_campaign_sources SET cursor=%s,exhausted=%s,error=NULL WHERE id=%s',(after+consumed,eof,source))
+        db.execute('UPDATE get_wp_campaign SET collected_hosts=collected_hosts+%s WHERE id=1',(added,))
         return str(run) if run else None
 
 
@@ -345,7 +387,8 @@ def discover(db):
 
 def cc_tick(db,reader):
     if pipeline.enabled(db) and pipeline.admission_credit(db,Path('/var/lib/internet-map'))['reason'] in ('disk_soft','disk_hard'):return
-    if target_gate(db) or not collecting_allowed(db) or (not db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0] and not capacity(db,'cc')) or not canary_ready(db):return
+    continuous=managed_dispatch(db)
+    if target_gate(db) or not collecting_allowed(db) or (not continuous and ((not db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0] and not capacity(db,'cc')) or not canary_ready(db))):return
     state,canary,batch=db.execute('SELECT state,canary_size,batch_size FROM get_wp_campaign WHERE id=1').fetchone()
     if state!='running':return
     first=not db.execute("SELECT 1 FROM get_wp_campaign_batches WHERE kind='cc' LIMIT 1").fetchone()
@@ -379,7 +422,8 @@ def cc_tick(db,reader):
 
 def ct_tick(db,root,client=None):
     if pipeline.enabled(db) and pipeline.admission_credit(db,Path('/var/lib/internet-map'))['reason'] in ('disk_soft','disk_hard'):return
-    if target_gate(db) or not collecting_allowed(db) or (not db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0] and not capacity(db,'ct')) or not canary_ready(db):return
+    continuous=managed_dispatch(db)
+    if target_gate(db) or not collecting_allowed(db) or (not continuous and ((not db.execute('SELECT collect_before_scan FROM get_wp_campaign WHERE id=1').fetchone()[0] and not capacity(db,'ct')) or not canary_ready(db))):return
     if db.execute('SELECT state FROM get_wp_campaign WHERE id=1').fetchone()[0]!='running':return
     parent=db.execute('''SELECT p.dataset_id,p.cursor,p.active_dataset FROM get_wp_campaign_ct p
         LEFT JOIN get_wp_campaign_batches b ON b.dataset_id=p.active_dataset
@@ -402,14 +446,15 @@ def ct_tick(db,root,client=None):
         with db.transaction():
             row=db.execute('SELECT seed_through,has_more,run_id FROM get_wp_campaign_batches WHERE dataset_id=%s FOR UPDATE',(active,)).fetchone()
             if row[2] is None:
-                campaign=db.execute('SELECT worker,state FROM get_wp_campaign WHERE id=1 FOR UPDATE').fetchone()
+                continuous=managed_dispatch(db)
+                campaign=db.execute('SELECT worker,state FROM get_wp_campaign WHERE id=1'+('' if continuous else ' FOR UPDATE')).fetchone()
                 if campaign[1]!='running':return
                 worker=campaign[0]
                 count=claim_members(db,active)
-                db.execute('UPDATE get_wp_campaign SET collected_hosts=collected_hosts+%s WHERE id=1',(count,))
-                run=blocks.create_run(db,'crt.sh WordPress homepage collection',[active],worker_ids(worker),size=5000) if count and collection_ready(db) and not db.execute('SELECT collect_before_scan>0 FROM get_wp_campaign WHERE id=1').fetchone()[0] else None
+                run=blocks.create_run(db,'crt.sh WordPress homepage collection',[active],worker_ids(worker),size=5000) if count and not managed_dispatch(db) and collection_ready(db) and not db.execute('SELECT collect_before_scan>0 FROM get_wp_campaign WHERE id=1').fetchone()[0] else None
                 batch_id=db.execute('UPDATE get_wp_campaign_batches SET run_id=%s,error=NULL,prepared=true WHERE dataset_id=%s RETURNING id',(run,active)).fetchone()[0]
                 merge_corpus(db,batch_id,active)
+                db.execute('UPDATE get_wp_campaign SET collected_hosts=collected_hosts+%s WHERE id=1',(count,))
             db.execute('UPDATE get_wp_campaign_ct SET cursor=%s,exhausted=%s,active_dataset=NULL WHERE dataset_id=%s',(row[0],not row[1],dataset))
     except Exception as error:
         from .capacity import CapacityHeld,hold
@@ -444,12 +489,7 @@ def main():
         if args.resume_settings:
             saved=db.execute('SELECT worker,target,canary_size,batch_size FROM get_wp_campaign WHERE id=1').fetchone()
             if saved:args.worker,args.target,args.canary_size,args.batch_size=saved
-        configure(db,args.worker,args.target,args.canary_size,args.batch_size,args.allow_worker_change,args.collect_before_scan)
-        if args.worker=='all':
-            active=db.execute("SELECT count(*) FROM get_workers WHERE NOT revoked AND heartbeat_at>now()-interval '30 seconds' AND resources->>'protocol'='dataset_blocks_v1'").fetchone()[0]
-            if args.min_workers<1:raise ValueError('min-workers must be positive')
-            if collection_ready(db) and active<args.min_workers:raise RuntimeError('Not enough fresh block workers for campaign pool')
-        elif not db.execute('SELECT 1 FROM get_workers WHERE id=%s AND NOT revoked',(args.worker,)).fetchone():raise RuntimeError('Register worker before campaign')
+        configure(db,args.worker,args.target,args.canary_size,args.batch_size,args.allow_worker_change,args.collect_before_scan,managed=True)
         from uuid import UUID
         for dataset in args.adopt_dataset:
             dataset=str(UUID(dataset))
@@ -460,19 +500,8 @@ def main():
         try:
             while True:
                 if target_gate(db):return
-                free=shutil.disk_usage(args.root).free
-                if free<args.min_free_gib*1024**3:
-                    db.execute("UPDATE get_wp_campaign SET state='paused_disk',error='Low free disk; source scheduling paused',updated_at=now() WHERE id=1")
-                else:
-                    db.execute("UPDATE get_wp_campaign SET state='running',error=NULL WHERE id=1 AND state='paused_disk'")
-                    if collection.enabled(db):collection.enqueue(db)
-                    from .capacity import release_wait,CapacityHeld,hold
-                    release_wait(db,args.root)
-                    try:release_staged(db,args.min_workers)
-                    except CapacityHeld as error:hold(db,error)
-                    statuses={lane.kind:lane.tick() for lane in lanes}
-                    health.report(progress=statuses)
-                health.report()
+                statuses={lane.kind:lane.tick() for lane in lanes}
+                health.report(progress=statuses)
                 if args.once:return
                 time.sleep(1)
         finally:

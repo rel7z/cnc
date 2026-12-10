@@ -165,7 +165,7 @@ def status(db):
     try:
         progress=json.loads(Path('/var/lib/internet-map/progress.json').read_text())
         progress['stale']=datetime.now(timezone.utc).timestamp()-progress.get('observed_at',0)>30
-    except (OSError,ValueError):progress={'stages':[]}
+    except (OSError,ValueError):progress={'stages':[],'stale':True}
     return dict(result,progress=progress,hot_seconds=config[0],hot_bytes=config[1],canary_workers=config[2],consumers=statuses(),scheduling=scheduling,storage=storage_status(db))
 
 
