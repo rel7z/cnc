@@ -109,3 +109,9 @@ back. Explicitly paused/stopped work is never silently restarted.
 Discovery telemetry is bounded and nonblocking. The UI displays dispatcher and
 source progress alongside result storage/export. A CPU or disk hold remains a
 visible resource condition; it does not discard input, results or worker spool.
+
+The service resumes saved targets/checkpoints but adopts its current worker-pool
+selector, so a dead saved single-worker alias cannot fence a replacement fleet.
+A committed release is recognized even after systemd forgets its transient
+installer unit; an inactive core service is started without reinstalling or
+restarting an unchanged dashboard.

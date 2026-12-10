@@ -227,6 +227,10 @@ try:
  metadata=json.loads(receipt.read_text());installed=metadata.get('release')==b['sha256'] and metadata.get('enabled') is True
 except (OSError,ValueError):installed=False
 if installed and state.get('ActiveState') not in ('active','activating'):
+ for name in ['internet-map-get-control','internet-map-get-ui','internet-map-ingest','internet-map-campaign-scheduler','internet-map-result-archive',*['internet-map-projector@'+str(i) for i in range(4)]]:
+  fields=dict(line.split('=',1) for line in subprocess.check_output(['systemctl','show',name,'-p','LoadState','-p','ActiveState'],text=True).splitlines() if '=' in line)
+  if fields.get('LoadState')=='loaded' and fields.get('ActiveState') in ('inactive','failed'):
+   subprocess.run(['systemctl','start',name],check=True,timeout=45)
  print(json.dumps({'unit':None,'installed':True}));sys.exit(0)
 if state.get('LoadState')=='loaded' and (state.get('ActiveState') in ('active','activating') or installed and state.get('Result')=='success' and state.get('ActiveState')=='inactive'):
  print(json.dumps({'unit':unit}));sys.exit(0)

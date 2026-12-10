@@ -65,6 +65,9 @@ def main():
   assert database("print(db.execute('SELECT writer FROM get_receipt_control').fetchone()[0])")=='compact'
   assert pid('internet-map-get-ui')==ui_pid,'Unchanged dashboard was restarted'
   assert hashlib.sha256((installed/'bin/get-agent').read_bytes()).hexdigest()==agent_sha
+  run('systemctl','stop','internet-map-get-control')
+  assert dispatch() is None,'Service repair unexpectedly queued a reinstall'
+  wait_health();assert pid('internet-map-get-ui')==ui_pid
   stage=(installed/'get_control').resolve().parent
   immutable=stage/'get_control/server.py';before=hashlib.sha256(immutable.read_bytes()).hexdigest()
   run(*durable);wait_health()

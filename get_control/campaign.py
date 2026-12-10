@@ -488,7 +488,11 @@ def main():
         if not db.execute("SELECT pg_try_advisory_lock(hashtext('internet-map-wp-campaign'))").fetchone()[0]:raise RuntimeError('Campaign leader already running')
         if args.resume_settings:
             saved=db.execute('SELECT worker,target,canary_size,batch_size FROM get_wp_campaign WHERE id=1').fetchone()
-            if saved:args.worker,args.target,args.canary_size,args.batch_size=saved
+            if saved:
+                previous_worker,args.target,args.canary_size,args.batch_size=saved
+                # The current service selects the live pool. A stale saved
+                # single-worker alias must not fence a replacement deployment.
+                args.allow_worker_change=args.allow_worker_change or previous_worker!=args.worker
         configure(db,args.worker,args.target,args.canary_size,args.batch_size,args.allow_worker_change,args.collect_before_scan,managed=True)
         from uuid import UUID
         for dataset in args.adopt_dataset:

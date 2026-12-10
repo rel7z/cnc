@@ -116,3 +116,13 @@ class ContinuousSchedulerTests(unittest.TestCase):
    finally:release.set()
    future.result(timeout=5)
   self.assertEqual(self.db.execute('SELECT collected_hosts FROM get_wp_campaign').fetchone()[0],11)
+ def test_moving_to_live_pool_keeps_paused_history_and_releases_old_affinity(self):
+  self.db.execute("UPDATE get_wp_campaign SET worker='one'")
+  self.add(10);self.tick()
+  run=self.db.execute('SELECT id FROM get_runs').fetchone()[0]
+  self.db.execute("UPDATE get_runs SET state='paused' WHERE id=%s",(run,))
+  campaign.configure(self.db,'all',target=100000000,canary=1000,batch=50000,allow_worker_change=True,managed=True)
+  state,policy=self.db.execute('SELECT state,policy FROM get_runs WHERE id=%s',(run,)).fetchone()
+  self.assertEqual(state,'paused');self.assertNotIn('worker_ids',policy)
+  self.add(10);self.tick()
+  newer=blocks.claim(self.db,'two');self.assertIsNotNone(newer);self.assertNotEqual(newer['run_id'],str(run))
