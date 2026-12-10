@@ -204,3 +204,76 @@ func TestWordPressProfileOmitsPluginBranchAndSelectionIsExplicit(t *testing.T) {
 		t.Fatalf("selection not applied: %+v %v", selected, err)
 	}
 }
+
+func TestIdleBlockWorkerRefillsWithinTwoSeconds(t *testing.T) {
+	var ready atomic.Bool
+	var supplied atomic.Bool
+	initialClaim := make(chan struct{}, 1)
+	fetched := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/agent/blocks-claim":
+			select {
+			case initialClaim <- struct{}{}:
+			default:
+			}
+			if ready.Load() && supplied.CompareAndSwap(false, true) {
+				json.NewEncoder(w).Encode(map[string]any{"block": DatasetBlock{ID: "late-block", Generation: 1, Targets: []BlockTarget{{ID: 1, Host: "fixture.example.org", Attempt: 1}}}})
+			} else {
+				json.NewEncoder(w).Encode(map[string]any{"block": nil})
+			}
+		case "/api/v2/agent/blocks-heartbeat":
+			json.NewEncoder(w).Encode(map[string]any{"renewed": []any{}})
+		case "/api/v2/agent/blocks-submit":
+			var body struct {
+				Results []BlockResult `json:"results"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			ids := []string{}
+			for _, value := range body.Results {
+				ids = append(ids, value.AttemptID)
+			}
+			json.NewEncoder(w).Encode(map[string]any{"persisted": ids})
+		case "/api/v2/agent/blocks-complete":
+			json.NewEncoder(w).Encode(map[string]bool{"complete": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	db, err := OpenSpool(filepath.Join(t.TempDir(), "refill.bolt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &Agent{Origin: server.URL, Token: "fixture", DB: db, Maximum: 2, Client: server.Client(), Fetcher: fixture(func(*http.Request) (*http.Response, error) {
+		select {
+		case fetched <- struct{}{}:
+		default:
+		}
+		return response(200, http.Header{}, "ok"), nil
+	})}
+	a.Limit.Store(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.RunBlocks(ctx) }()
+	select {
+	case <-initialClaim:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not poll empty queue")
+	}
+	started := time.Now()
+	ready.Store(true)
+	select {
+	case <-fetched:
+		t.Logf("idle block refill %.3fs", time.Since(started).Seconds())
+	case <-time.After(2 * time.Second):
+		t.Fatal("ready work did not refill within two seconds")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

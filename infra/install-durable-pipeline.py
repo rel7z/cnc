@@ -76,12 +76,15 @@ campaign_active=subprocess.run(['systemctl','is-active','--quiet','internet-map-
 receipt={'release':a.sha256,'old_links':old,'enabled':False,'time':time.time(),'worker_changed':worker_changed,'ui_changed':ui_changed};rollback_file=stage/('rollback-'+str(time.time_ns())+'.json');rollback_file.write_text(json.dumps(receipt));rollback_file.chmod(0o600)
 storage_services=['internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer','internet-map-disk-reclaim.service','internet-map-progress-monitor','internet-map-receipt-backfill']
 storage_was_active=[name for name in storage_services if subprocess.check_output(['systemctl','show','-p','ActiveState','--value',name],text=True).strip() in ('active','activating','deactivating')]
+app_services=['internet-map-get-control','internet-map-get-ui','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive','internet-map-wordpress-campaign']
+app_was_active=[name for name in app_services if subprocess.check_output(['systemctl','show','-p','ActiveState','--value',name],text=True).strip() in ('active','activating','deactivating')]
 binary_backup=None
 admission_drop=Path('/etc/systemd/system/internet-map-get-control.service.d/30-durable-admission.conf')
 admission_previous=admission_drop.read_bytes() if admission_drop.exists() else None
 try:
  subprocess.run(['systemctl','stop',*storage_was_active],check=True,timeout=75) if storage_was_active else None
- subprocess.run(['systemctl','stop','internet-map-get-control','internet-map-ingest']+(['internet-map-get-ui'] if ui_changed else []),check=True,timeout=60)
+ stop_apps=[name for name in app_was_active if name!='internet-map-get-ui' or ui_changed]
+ if stop_apps:subprocess.run(['systemctl','stop',*stop_apps],check=True,timeout=90)
  for name in old:
   link=root/('.durable-'+name);link.unlink(missing_ok=True);link.symlink_to(stage/name if name!='web' or ui_changed else old[name]);os.replace(link,root/name)
  code="from get_control.schema import initialize;import psycopg;db=psycopg.connect('dbname=internet_map_get user=internet-map host=/var/run/postgresql',autocommit=True);db.execute(\"SET lock_timeout='15s'\");initialize(db)"
@@ -135,4 +138,5 @@ except BaseException:
    (Path('/etc/systemd/system')/unit).unlink(missing_ok=True)
  subprocess.run(['systemctl','daemon-reload'])
  if storage_was_active:subprocess.run(['systemctl','start',*storage_was_active],check=False)
- subprocess.run(['systemctl','start','internet-map-get-control','internet-map-get-ui','internet-map-ingest',*['internet-map-projector@'+str(i) for i in range(4)],'internet-map-result-archive']);raise
+ if app_was_active:subprocess.run(['systemctl','start',*app_was_active],check=False)
+ raise
