@@ -123,6 +123,78 @@ class RetentionTests(unittest.TestCase):
   self.assertEqual(self.db.execute('SELECT count(*) FROM get_tasks').fetchone()[0],2)
   self.assertIsNone(self.db.execute('SELECT compacted_at FROM get_pipeline_closed_blocks WHERE block_id=%s',(jobs[0][1]['id'],)).fetchone()[0])
   self.assertIsNotNone(self.db.execute('SELECT compacted_at FROM get_pipeline_closed_blocks WHERE block_id=%s',(jobs[1][1]['id'],)).fetchone()[0])
+ def test_closed_proof_allows_inbox_gc_while_legacy_fk_holds_tasks(self):
+  from get_control import projection,block_lifecycle
+  self.db.execute('UPDATE get_pipeline_config SET enabled=true,hot_seconds=0')
+  b=blocks.claim(self.db,'w1');values=[self.result(t) for t in b['targets']]
+  blocks.submit(self.db,'w1',b['id'],1,values,deferred=True)
+  while projection.step(self.db,0,1):pass
+  blocks.complete(self.db,'w1',b['id'],1)
+  self.db.execute('INSERT INTO get_attempt_receipts(attempt_id,task_id,owner,generation,authoritative,outcome,payload_sha256) SELECT attempt_id,task_id,owner,generation,authoritative,outcome,payload_sha256 FROM get_pipeline_receipts')
+  raw=result_archive.archive(self.db,Path(self.temp.name)/'raw',FakeS3())
+  result_archive.cleanup_phase(self.db,'payload');result_archive.cleanup_phase(self.db,'compact')
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_block_lifecycle').fetchone()[0],1)
+  self.assertEqual(result_archive.cleanup_phase(self.db,'inbox'),2)
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_tasks').fetchone()[0],2)
+  proof=self.db.execute('SELECT checkpoint_hash,archive_receipts FROM get_block_lifecycle').fetchone()
+  self.db.execute('DELETE FROM get_attempt_receipts')
+  # Cursor wraps, then tasks are reclaimed without the original inbox rows.
+  result_archive.cleanup_phase(self.db,'compact');result_archive.cleanup_phase(self.db,'compact')
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_tasks').fetchone()[0],0)
+  self.assertEqual(self.db.execute('SELECT checkpoint_hash,archive_receipts FROM get_block_lifecycle').fetchone(),proof)
+ def test_proof_scan_resumes_at_committed_chunk(self):
+  from get_control import projection,block_lifecycle
+  self.db.execute('UPDATE get_pipeline_config SET enabled=true,hot_seconds=0')
+  b=blocks.claim(self.db,'w1');values=[self.result(t) for t in b['targets']]
+  blocks.submit(self.db,'w1',b['id'],1,values,deferred=True)
+  while projection.step(self.db,0,1):pass
+  blocks.complete(self.db,'w1',b['id'],1)
+  result_archive.archive(self.db,Path(self.temp.name)/'raw',FakeS3());result_archive.cleanup_phase(self.db,'payload')
+  with self.db.transaction():self.assertFalse(block_lifecycle.seal(self.db,b['id'],limit=1))
+  first=self.db.execute('SELECT event_cursor,event_count FROM get_block_proof_scan').fetchone()
+  self.assertEqual(first[1],1)
+  # A failed next transaction must leave the committed checkpoint untouched.
+  with self.assertRaises(RuntimeError):
+   with self.db.transaction():
+    block_lifecycle.seal(self.db,b['id'],limit=1);raise RuntimeError('crash')
+  self.assertEqual(self.db.execute('SELECT event_cursor,event_count FROM get_block_proof_scan').fetchone(),first)
+  for _ in range(6):
+   with self.db.transaction():done=block_lifecycle.seal(self.db,b['id'],limit=1)
+   if done:break
+  self.assertTrue(done)
+  self.assertEqual(self.db.execute('SELECT member_count,event_count FROM get_block_lifecycle').fetchone(),(2,2))
+ def test_quarantine_or_unverified_archive_cannot_seal_block(self):
+  from get_control import projection,block_lifecycle
+  self.db.execute('UPDATE get_pipeline_config SET enabled=true,hot_seconds=0')
+  b=blocks.claim(self.db,'w1');values=[self.result(t) for t in b['targets']]
+  blocks.submit(self.db,'w1',b['id'],1,values,deferred=True)
+  while projection.step(self.db,0,1):pass
+  blocks.complete(self.db,'w1',b['id'],1)
+  with self.db.transaction():self.assertFalse(block_lifecycle.seal(self.db,b['id']))
+  result_archive.archive(self.db,Path(self.temp.name)/'raw',FakeS3());result_archive.cleanup_phase(self.db,'payload')
+  self.db.execute("UPDATE get_pipeline_inbox SET state='quarantined'")
+  with self.db.transaction():self.assertFalse(block_lifecycle.seal(self.db,b['id']))
+  self.assertEqual(result_archive.cleanup_phase(self.db,'inbox'),0)
+ def test_active_legacy_receipts_survive_seven_days(self):
+  from get_control import store
+  self.accepted()
+  self.db.execute("UPDATE get_attempt_receipts SET received_at=now()-interval '8 days'")
+  store.maintenance(self.db)
+  result_archive.cleanup_phase(self.db,'receipts')
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_attempt_receipts').fetchone()[0],2)
+  self.db.execute("UPDATE get_runs SET state='stopped',finished_at=now()-interval '8 days'")
+  result_archive.cleanup_phase(self.db,'receipts')
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_attempt_receipts').fetchone()[0],0)
+ def test_retry_does_not_erase_monotonic_gc_counter(self):
+  from unittest.mock import MagicMock
+  self.db.execute("INSERT INTO get_storage_progress(name,detail) VALUES('gc_inbox','{\"total_removed\":123,\"removed\":7}'::jsonb)")
+  def fail(db,name,limit):
+   if name=='inbox':raise __import__('psycopg').errors.QueryCanceled('fixture')
+   return 0
+  with patch.object(cold,'background_ready',return_value=True),patch.object(cold,'cleanup_archive',return_value=0),patch.object(result_archive,'cleanup_phase',side_effect=fail):
+   result_cleanup.cycle(self.db,self.temp.name,MagicMock(),{p:1000 for p in ['cold','payload','compact','inbox','receipts']})
+  detail=self.db.execute("SELECT detail FROM get_storage_progress WHERE name='gc_inbox'").fetchone()[0]
+  self.assertEqual(detail['total_removed'],123);self.assertEqual(detail['state'],'retrying')
  def test_maintenance_reports_overlapping_vacuum_lock_without_crashing(self):
   import psycopg
   from types import SimpleNamespace
@@ -178,6 +250,8 @@ class RetentionTests(unittest.TestCase):
    answer=disk_reclaim.maintain(self.db,Path('/'))
   after=self.db.execute("SELECT pg_total_relation_size('reclaim_fixture')").fetchone()[0]
   self.assertEqual(answer['state'],'reclaimed');self.assertLess(after,before)
+  baseline=self.db.execute("SELECT detail FROM get_storage_progress WHERE name='baseline_reclaim_fixture'").fetchone()[0]
+  self.assertEqual(baseline['bytes'],after);self.assertEqual(baseline['rows'],0)
   self.assertEqual(self.db.execute('SELECT count(*) FROM get_dataset_domains').fetchone()[0],5)
 
 class ReclaimBudgetTests(unittest.TestCase):

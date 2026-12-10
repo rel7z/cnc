@@ -16,6 +16,9 @@ def schema_text():
 
 
 def initialize(db,text=None):
+    if db.execute("SELECT to_regclass('get_receipt_control')").fetchone()[0]:
+        from .receipt_ledger import reader_guard
+        reader_guard(db)
     text=schema_text() if text is None else text
     digest=hashlib.sha256(text.encode()).hexdigest()
     db.execute(META)

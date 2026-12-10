@@ -150,7 +150,7 @@ def prepare_results(results):
     if not isinstance(results,list) or not 1<=len(results)<=1024:raise ValueError('Expected 1..1024 results')
     seen=set();seen_tasks=set();prepared=[]
     for r in results:
-        outcome=r['outcome'];attempt_id=r['attempt_id']
+        outcome=r['outcome'];attempt_id=str(UUID(r['attempt_id']))
         if outcome not in OUTCOMES or attempt_id in seen:raise ValueError('Invalid result outcome or duplicate ID')
         task_id=int(r['task_id']);generation=int(r['generation'])
         key=(task_id,generation)
@@ -182,7 +182,11 @@ def prepare_results(results):
 
 def submit(db,owner,results):
     prepared=prepare_results(results)
+    acknowledged=[r[2] for r in prepared]
     with db.transaction():
+        from .receipt_ledger import filter_replays
+        prepared=filter_replays(db,owner,prepared)
+        if not prepared:return acknowledged
         db.execute('CREATE TEMP TABLE IF NOT EXISTS get_incoming(id bigint,generation bigint,attempt_id uuid,outcome text,payload jsonb,payload_sha256 text) ON COMMIT DELETE ROWS')
         with db.cursor() as c:
             with c.copy('COPY get_incoming FROM STDIN') as copy:
@@ -256,7 +260,7 @@ def submit(db,owner,results):
                 persisted_terminal=get_commit_seconds.persisted_terminal+excluded.persisted_terminal,
                 http_responses=get_commit_seconds.http_responses+excluded.http_responses,
                 attempts=get_commit_seconds.attempts+excluded.attempts,temporary_attempts=get_commit_seconds.temporary_attempts+excluded.temporary_attempts""",(owner,))
-        return [str(r[0]) for r in db.execute('SELECT attempt_id FROM get_incoming').fetchall()]
+        return acknowledged
 
 
 def maintenance(db):
@@ -276,7 +280,9 @@ def maintenance(db):
         db.execute("UPDATE get_runs r SET state='stopped',finished_at=now() WHERE state='stopping' AND NOT EXISTS(SELECT 1 FROM get_tasks t WHERE t.run_id=r.id AND state IN ('ready','leased'))")
         db.execute("UPDATE get_blocks b SET state='cancelled',expires_at=NULL FROM get_runs r WHERE b.run_id=r.id AND r.state IN ('stopping','stopped')")
         db.execute("DELETE FROM get_commit_seconds WHERE second<now()-interval '7 days'")
-        db.execute("DELETE FROM get_attempt_receipts WHERE received_at<now()-interval '7 days'")
+        # Receipt retention belongs to result_archive.cleanup_phase. An active
+        # run can last longer than seven days: deleting its identities here
+        # breaks replay fencing and disagrees with the archive GC policy.
 
 
 def register_worker(db,name):

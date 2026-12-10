@@ -86,6 +86,12 @@ def maintain(db,root=Path('/var/lib/internet-map'),dsn=None,stop_event=None):
                 # work stays held by the existing disk latch during maintenance.
                 db.execute('VACUUM (FULL, ANALYZE) '+table)
                 after_bytes=db.execute('SELECT pg_total_relation_size(%s::regclass)',(table,)).fetchone()[0]
+                after_rows=db.execute('SELECT greatest(reltuples,0) FROM pg_class WHERE oid=%s::regclass',(table,)).fetchone()[0]
+                # A completed rewrite is the next comparison baseline. Keeping
+                # the original pre-GC count makes an already compact relation
+                # appear 75% empty forever and triggers hourly rewrites.
+                db.execute('UPDATE get_storage_progress SET detail=%s::jsonb,updated_at=now() WHERE name=%s',
+                    (json.dumps({'bytes':after_bytes,'rows':after_rows}),'baseline_'+table))
                 free=shutil.disk_usage(root).free
                 detail.update(state='reclaimed',after_bytes=after_bytes,reclaimed_bytes=max(0,old_bytes-after_bytes),free_gib=round(free/GIB,2));save(db,detail)
                 if free>=resume*GIB:return detail

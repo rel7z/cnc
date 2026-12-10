@@ -396,3 +396,34 @@ ALTER TABLE get_pipeline_config ADD COLUMN IF NOT EXISTS disk_paused boolean NOT
 CREATE INDEX IF NOT EXISTS get_receipt_task ON get_attempt_receipts(task_id);
 CREATE INDEX IF NOT EXISTS get_gc_empty ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NULL;
 CREATE INDEX IF NOT EXISTS get_gc_payload ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NOT NULL;
+
+-- Compact receipt compatibility schema; writer remains legacy.
+
+CREATE TABLE IF NOT EXISTS get_receipt_control (
+ id integer PRIMARY KEY CHECK(id=1), writer text NOT NULL DEFAULT 'legacy'
+ CHECK(writer IN ('legacy','compact')), minimum_reader integer NOT NULL DEFAULT 0
+);
+INSERT INTO get_receipt_control(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS get_receipt_ledger (
+ run_id uuid NOT NULL, attempt_id uuid NOT NULL,
+ identity_hash bytea NOT NULL CHECK(octet_length(identity_hash)=32),
+ flags smallint NOT NULL CHECK(flags BETWEEN 0 AND 7),
+ PRIMARY KEY(attempt_id,run_id)
+) PARTITION BY LIST(run_id);
+
+
+
+CREATE TABLE IF NOT EXISTS get_block_lifecycle (
+ block_id uuid PRIMARY KEY,run_id uuid NOT NULL,dataset_id uuid NOT NULL,
+ after_cursor bigint NOT NULL,through_cursor bigint NOT NULL,generation bigint NOT NULL,
+ member_count bigint NOT NULL,event_count bigint NOT NULL,
+ checkpoint_hash bytea NOT NULL CHECK(octet_length(checkpoint_hash)=32),
+ archive_receipts jsonb NOT NULL,sealed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS get_block_proof_scan (
+ block_id uuid PRIMARY KEY,stage text NOT NULL DEFAULT 'events',
+ event_cursor bigint NOT NULL DEFAULT 0,member_cursor bigint NOT NULL DEFAULT 0,
+ event_count bigint NOT NULL DEFAULT 0,member_count bigint NOT NULL DEFAULT 0,
+ checkpoint_hash bytea NOT NULL DEFAULT decode(repeat('00',32),'hex'),
+ archive_receipts jsonb NOT NULL DEFAULT '{}',blocked boolean NOT NULL DEFAULT false
+);

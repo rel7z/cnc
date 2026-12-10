@@ -31,3 +31,23 @@ class DedupeTests(unittest.TestCase):
    result=module.dedupe(root,True);self.assertEqual(result['identical_files'],0)
 
 if __name__=='__main__':unittest.main()
+
+class ComponentIdentityTests(unittest.TestCase):
+ def test_runtime_files_and_child_symlinks_do_not_change_source_identity(self):
+  spec=importlib.util.spec_from_file_location('components',Path(__file__).parents[1]/'infra/release_components.py')
+  components=importlib.util.module_from_spec(spec);spec.loader.exec_module(components)
+  with tempfile.TemporaryDirectory() as directory:
+   root=Path(directory);source=root/'source';source.mkdir();(source/'app.tsx').write_text('source')
+   before=components.digest(source)
+   for excluded in ['node_modules','.next','__pycache__']:
+    (source/excluded).mkdir();(source/excluded/'large').write_text('generated')
+   outside=root/'outside';outside.write_text('private runtime');(source/'link').symlink_to(outside)
+   self.assertEqual(components.digest(source),before)
+   (source/'app.tsx').write_text('updated source')
+   self.assertNotEqual(components.digest(source),before)
+ def test_file_names_are_part_of_component_identity(self):
+  spec=importlib.util.spec_from_file_location('components',Path(__file__).parents[1]/'infra/release_components.py')
+  components=importlib.util.module_from_spec(spec);spec.loader.exec_module(components)
+  with tempfile.TemporaryDirectory() as directory:
+   root=Path(directory);(root/'a').write_text('same');before=components.digest(root)
+   (root/'a').rename(root/'b');self.assertNotEqual(components.digest(root),before)

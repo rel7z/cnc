@@ -105,7 +105,7 @@ def submit(db,owner,ident,generation,results,deferred=False,protocol=2):
         if block[4]!=owner or block[5]!=generation or not block[6] or block[7]!='leased' or block[8] not in ('running','paused'):
             return {'persisted':[],'discarded':[r['attempt_id'] for r in results],'retry':[]}
         run,dataset,after,through=block[:4]
-        if deferred or db.execute('SELECT 1 FROM get_pipeline_receipts WHERE run_id=%s AND attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,[r['attempt_id'] for r in results])).fetchone():
+        if deferred or db.execute('SELECT 1 FROM (SELECT attempt_id FROM get_pipeline_receipts WHERE run_id=%s UNION ALL SELECT attempt_id FROM get_receipt_ledger WHERE run_id=%s AND (flags & 4)=4) a WHERE attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,run,[r['attempt_id'] for r in results])).fetchone():
             return pipeline.admit_block(db,owner,ident,run,dataset,after,through,generation,results,protocol)
         if any(type(r.get('attempt',1)) is not int or not 1<=r.get('attempt',1)<=3 for r in results):raise ValueError('Invalid attempt')
         db.execute('CREATE TEMP TABLE IF NOT EXISTS block_incoming(member bigint PRIMARY KEY,attempt integer,attempt_id uuid,taskid bigint,domainid bigint) ON COMMIT DELETE ROWS')
@@ -122,9 +122,9 @@ def submit(db,owner,ident,generation,results,deferred=False,protocol=2):
             UPDATE block_incoming i SET taskid=c.id FROM created c WHERE c.domain_id=i.domainid''',(run,dataset,owner,generation))
         if db.execute('SELECT 1 FROM block_incoming WHERE taskid IS NULL LIMIT 1').fetchone():
             db.execute('''UPDATE block_incoming i SET taskid=t.id FROM get_tasks t WHERE i.taskid IS NULL AND t.run_id=%s AND t.dataset_id=%s AND t.domain_id=i.domainid''',(run,dataset))
-        rows=db.execute('''SELECT i.member,t.id,t.state,t.attempts,i.attempt,coalesce(a.attempt_id,p.attempt_id),t.due_at<=now(),t.owner,t.generation
+        rows=db.execute('''SELECT i.member,t.id,t.state,t.attempts,i.attempt,coalesce(a.attempt_id,p.attempt_id,c.attempt_id),t.due_at<=now(),t.owner,t.generation
             FROM block_incoming i JOIN get_tasks t ON t.id=i.taskid
-            LEFT JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id LEFT JOIN get_pipeline_receipts p ON p.run_id=t.run_id AND p.attempt_id=i.attempt_id ORDER BY t.id FOR UPDATE OF t''').fetchall()
+            LEFT JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id LEFT JOIN get_pipeline_receipts p ON p.run_id=t.run_id AND p.attempt_id=i.attempt_id LEFT JOIN get_receipt_ledger c ON c.run_id=t.run_id AND c.attempt_id=i.attempt_id ORDER BY t.id FOR UPDATE OF t''').fetchall()
         if len(rows)!=len(results):raise ValueError('Attempt sequence mismatch: missing member task')
         # A recovered worker can have a new attempt UUID for a member that
         # already reached a final result. Discard that redundant attempt without
@@ -138,12 +138,13 @@ def submit(db,owner,ident,generation,results,deferred=False,protocol=2):
         if not results:return {'persisted':[],'discarded':discarded,'retry':[]}
         bad=next((r for r in rows if not r[5] and not ((r[2]=='leased' and r[3]==r[4] and r[7]==owner and r[8]==generation*4+r[4]) or (r[2]=='ready' and r[4]==r[3]+1 and r[6]))),None)
         if bad:raise ValueError('Attempt sequence mismatch: member='+str(bad[0])+' state='+bad[2]+' previous='+str(bad[3])+' incoming='+str(bad[4]))
-        if not deferred and db.execute('SELECT 1 FROM get_pipeline_receipts WHERE run_id=%s AND attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,[r['attempt_id'] for r in results])).fetchone():deferred=True
+        if not deferred and db.execute('SELECT 1 FROM (SELECT attempt_id FROM get_pipeline_receipts WHERE run_id=%s UNION ALL SELECT attempt_id FROM get_receipt_ledger WHERE run_id=%s AND (flags & 4)=4) a WHERE attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,run,[r['attempt_id'] for r in results])).fetchone():deferred=True
         db.execute('''UPDATE get_tasks t SET state='leased',owner=%s,generation=%s*4+i.attempt,
             attempts=i.attempt,expires_at=now()+interval '120 seconds'
             FROM block_incoming i WHERE t.id=i.taskid AND t.state='ready'
             AND NOT EXISTS(SELECT 1 FROM get_attempt_receipts a WHERE a.attempt_id=i.attempt_id)
-            AND NOT EXISTS(SELECT 1 FROM get_pipeline_receipts p WHERE p.run_id=t.run_id AND p.attempt_id=i.attempt_id)''',(owner,generation))
+            AND NOT EXISTS(SELECT 1 FROM get_pipeline_receipts p WHERE p.run_id=t.run_id AND p.attempt_id=i.attempt_id)
+            AND NOT EXISTS(SELECT 1 FROM get_receipt_ledger c WHERE c.run_id=t.run_id AND c.attempt_id=i.attempt_id)''',(owner,generation))
         mapping={r[0]:r[1] for r in rows}
         incoming={int(r['task_id']):r for r in results}
         terminals=sum(1 for row in rows if not row[5] and row[2] not in ('done','failed','cancelled') and (incoming[row[0]]['outcome'] not in ('dns_temporary','timeout','transport','rate_limited') or row[4]>=3))

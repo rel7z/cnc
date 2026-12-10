@@ -106,10 +106,14 @@ def admission_credit(db,root):
 
 def admit(db,owner,results,protocol=2):
     prepared=store.prepare_results(results)
+    acknowledged=[r[2] for r in prepared]
     # Preserve receipt semantics across payload retries. Hashing/JSON work occurs
     # before the transaction; no projection joins or shared counter writes here.
     with db.transaction():
         db.execute('SET LOCAL synchronous_commit=on')
+        from .receipt_ledger import filter_replays
+        prepared=filter_replays(db,owner,prepared,protocol)
+        if not prepared:return acknowledged
         db.execute('CREATE TEMP TABLE IF NOT EXISTS pipeline_incoming(id bigint,generation bigint,attempt_id uuid,outcome text,payload bytea,payload_sha256 text) ON COMMIT DELETE ROWS')
         with db.cursor() as cursor:
             with cursor.copy('COPY pipeline_incoming FROM STDIN') as copy:
@@ -146,7 +150,7 @@ def admit(db,owner,results,protocol=2):
             FROM pipeline_incoming i JOIN get_pipeline_receipts a ON a.attempt_id=i.attempt_id AND a.task_id=i.id
             JOIN get_runs r ON r.id=a.run_id WHERE t.id=i.id AND a.task_id=t.id AND a.run_id=t.run_id AND a.authoritative
                 AND t.state='leased' AND t.owner=%s AND t.generation=i.generation''',(owner,))
-        return [str(row[0]) for row in db.execute('SELECT attempt_id FROM pipeline_incoming').fetchall()]
+        return acknowledged
 
 
 def status(db):
@@ -200,12 +204,18 @@ def admit_block(db,owner,ident,run,dataset,after,through,generation,results,prot
     attempt_ids=[item[2] for item in prepared];receipt_map={}
     for row in db.execute('SELECT attempt_id,task_id,owner,generation,outcome,payload_sha256,authoritative FROM get_pipeline_receipts WHERE attempt_id=ANY(%s::uuid[]) AND (run_id=%s OR %s=2)',(attempt_ids,run,protocol)).fetchall():receipt_map.setdefault(str(row[0]),[]).append(row[1:])
     for row in db.execute('SELECT a.attempt_id,a.task_id,a.owner,a.generation,a.outcome,a.payload_sha256,a.authoritative FROM get_attempt_receipts a JOIN get_tasks t ON t.id=a.task_id WHERE a.attempt_id=ANY(%s::uuid[]) AND (%s=2 OR t.run_id=%s)',(attempt_ids,protocol,run)).fetchall():receipt_map.setdefault(str(row[0]),[]).append(row[1:])
+    from . import receipt_ledger
+    compact_receipts=receipt_ledger.find(db,attempt_ids,protocol,run)
     current=datetime.now(timezone.utc);persisted=[];discarded=[];retry=[];candidates=[];terminals=0
     for raw,item in zip(results,prepared):
         member=int(raw['task_id']);state=states[member];taskid=state[1];attempt=raw.get('attempt',1)
         if type(attempt) is not int or not 1<=attempt<=3:raise ValueError('Invalid attempt')
         receipts=receipt_map.get(item[2],[])
-        if receipts:
+        compact=compact_receipts.get(item[2],[])
+        if compact:
+            expected=receipt_ledger.Receipt.from_legacy(run,item[2],taskid,owner,item[1],item[3],item[5],True,False,True)
+            receipt_ledger.match(compact,expected)
+        if receipts or compact:
             if any((r[0],r[1],r[2],r[3],r[4])!=(taskid,owner,item[1],item[3],item[5]) for r in receipts):raise ValueError('Attempt identity reused')
             persisted.append(item[2])
             if state[2]=='ready':retry.append({'id':member,'host':hostmap[member][1],'attempt':state[3]+1,'due_at':state[5].timestamp()})

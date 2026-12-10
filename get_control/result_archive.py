@@ -107,7 +107,9 @@ def cleanup_phase(db,name,limit=1000):
             scanned=[r[0] for r in db.execute("SELECT id FROM get_pipeline_inbox WHERE id>%s AND state='projected' AND payload IS NULL ORDER BY id LIMIT %s",(after,limit)).fetchall()]
             removed=db.execute('''DELETE FROM get_pipeline_inbox e USING get_pipeline_archives a,get_pipeline_config c
                 WHERE e.id=ANY(%s) AND a.id=e.archive_id AND a.state='verified' AND c.id=1
-                AND e.received_at<now()-(c.hot_seconds*interval '1 second') AND NOT EXISTS(SELECT 1 FROM get_tasks t WHERE t.id=e.task_id)''',(scanned,)).rowcount
+                AND e.received_at<now()-(c.hot_seconds*interval '1 second') AND (
+                    NOT EXISTS(SELECT 1 FROM get_tasks t WHERE t.id=e.task_id) OR
+                    EXISTS(SELECT 1 FROM get_block_lifecycle p WHERE p.block_id=e.block_id AND p.run_id=e.run_id))''',(scanned,)).rowcount
         elif name=='compact':
             removed=compact(db,limit)
         elif name=='receipts':
@@ -139,29 +141,32 @@ def compact(db,limit=1000):
     state=db.execute("SELECT detail FROM get_storage_progress WHERE name='compact_scan' FOR UPDATE").fetchone()[0]
     row=db.execute('''SELECT block_id,run_id,dataset_id,after_cursor,through_cursor,closed_at
         FROM get_pipeline_closed_blocks WHERE compacted_at IS NULL
-        AND (closed_at,block_id)>(%s::timestamptz,%s::uuid) ORDER BY closed_at,block_id LIMIT 1''',
-        (state.get('closed_at','1970-01-01T00:00:00Z'),state.get('block_id','00000000-0000-0000-0000-000000000000'))).fetchone()
+        AND (block_id=%s::uuid OR (closed_at,block_id)>(%s::timestamptz,%s::uuid)) ORDER BY (block_id=%s::uuid) DESC,closed_at,block_id LIMIT 1''',
+        (state.get('building_block','00000000-0000-0000-0000-000000000000'),state.get('closed_at','1970-01-01T00:00:00Z'),state.get('block_id','00000000-0000-0000-0000-000000000000'),state.get('building_block','00000000-0000-0000-0000-000000000000'))).fetchone()
     if not row:
         db.execute("UPDATE get_storage_progress SET detail='{}'::jsonb,updated_at=now() WHERE name='compact_scan'");return 0
     ident,run,dataset,after,through,closed_at=row
     db.execute("UPDATE get_storage_progress SET detail=%s::jsonb,updated_at=now() WHERE name='compact_scan'",(json.dumps({'closed_at':str(closed_at),'block_id':str(ident)}),))
-    if db.execute('''SELECT 1 FROM get_pipeline_inbox e LEFT JOIN get_pipeline_archives a ON a.id=e.archive_id
-        WHERE e.block_id=%s AND (e.state!='projected' OR a.state IS DISTINCT FROM 'verified' OR e.payload IS NOT NULL) LIMIT 1''',(ident,)).fetchone():return 0
-    # The inbox already records exact task IDs for this block. Do not rejoin the
-    # 100-million-host corpus or scan all task IDs to reconstruct those IDs.
+    from .block_lifecycle import seal
+    if not seal(db,ident):
+        scan=db.execute('SELECT NOT blocked FROM get_block_proof_scan WHERE block_id=%s',(ident,)).fetchone()
+        if scan and scan[0]:db.execute("UPDATE get_storage_progress SET detail=detail||jsonb_build_object('building_block',%s::text) WHERE name='compact_scan'",(str(ident),))
+        return 0
+    # The immutable proof survives inbox cleanup. Select only this block's
+    # bounded source range; a legacy receipt FK still protects unmigrated tasks.
     db.execute('SET LOCAL enable_hashjoin=off');db.execute('SET LOCAL enable_mergejoin=off')
-    ids=[r[0] for r in db.execute('''WITH event_tasks AS MATERIALIZED (
-        SELECT DISTINCT task_id FROM get_pipeline_inbox WHERE block_id=%s)
-        SELECT t.id FROM event_tasks e JOIN get_tasks t ON t.id=e.task_id
-        WHERE t.run_id=%s AND t.dataset_id=%s AND t.state IN ('done','failed')
+    ids=[r[0] for r in db.execute("""SELECT t.id FROM get_dataset_domains m
+        JOIN get_tasks t ON t.run_id=%s AND t.dataset_id=m.dataset_id AND t.domain_id=m.domain_id
+        LEFT JOIN get_pipeline_members p ON p.run_id=t.run_id AND p.member_id=m.id
+        WHERE m.dataset_id=%s AND m.id>%s AND m.id<=%s AND t.state IN ('done','failed')
         AND NOT EXISTS(SELECT 1 FROM get_attempt_receipts a WHERE a.task_id=t.id)
-        AND EXISTS(SELECT 1 FROM get_pipeline_receipts a WHERE a.task_id=t.id AND a.authoritative)
-        ORDER BY t.id LIMIT %s''',(ident,run,dataset,limit)).fetchall()]
-    if ids:
-        db.execute('DELETE FROM get_results WHERE task_id=ANY(%s)',(ids,))
-        db.execute('DELETE FROM get_tasks WHERE id=ANY(%s)',(ids,))
-    remaining=db.execute('''SELECT 1 FROM get_pipeline_inbox e JOIN get_tasks t ON t.id=e.task_id
-        WHERE e.block_id=%s AND t.run_id=%s AND t.dataset_id=%s LIMIT 1''',(ident,run,dataset)).fetchone()
+        AND NOT EXISTS(SELECT 1 FROM get_results r WHERE r.task_id=t.id)
+        AND (p.task_id=t.id OR EXISTS(SELECT 1 FROM get_pipeline_receipts a WHERE a.task_id=t.id AND a.authoritative))
+        ORDER BY m.id LIMIT %s""",(run,dataset,after,through,limit)).fetchall()]
+    if ids:db.execute('DELETE FROM get_tasks WHERE id=ANY(%s)',(ids,))
+    remaining=db.execute("""SELECT 1 FROM get_dataset_domains m JOIN get_tasks t
+        ON t.run_id=%s AND t.dataset_id=m.dataset_id AND t.domain_id=m.domain_id
+        WHERE m.dataset_id=%s AND m.id>%s AND m.id<=%s LIMIT 1""",(run,dataset,after,through)).fetchone()
     if not remaining:
         db.execute('DELETE FROM get_pipeline_members WHERE run_id=%s AND dataset_id=%s AND member_id>%s AND member_id<=%s',(run,dataset,after,through))
         db.execute('UPDATE get_pipeline_closed_blocks SET compacted_at=now() WHERE block_id=%s',(ident,))

@@ -25,12 +25,12 @@ def cycle(db,directory,health,batches,cooldowns=None):
             changed+=count;health.report(progress={'phase':phase,'removed':count})
             batches[phase]=min(1000,batches[phase]+100)
             if phase!='cold':cooldowns[phase]=time.monotonic()+.5
-            else:db.execute("UPDATE get_storage_progress SET detail='{}'::jsonb,updated_at=now() WHERE name='gc_cold' AND detail->>'state'='retrying'")
+            else:db.execute("UPDATE get_storage_progress SET detail=detail-'state'-'reason'-'retry_at',updated_at=now() WHERE name='gc_cold' AND detail->>'state'='retrying'")
         except Exception as error:
             if infrastructure_error(error) and getattr(error,'sqlstate',None) not in ('57014','55P03','40001','40P01'):raise
             cooldowns[phase]=time.monotonic()+30
             batches[phase]=max(50,batches[phase]//2);errors.append({'phase':phase,'reason':type(error).__name__,'batch':batches[phase]})
-            db.execute("INSERT INTO get_storage_progress(name,detail) VALUES(%s,%s::jsonb) ON CONFLICT(name) DO UPDATE SET detail=excluded.detail,updated_at=now()",('gc_'+phase,json.dumps({'state':'retrying','reason':type(error).__name__,'batch':batches[phase],'retry_at':time.time()+30})))
+            db.execute("INSERT INTO get_storage_progress(name,detail) VALUES(%s,%s::jsonb) ON CONFLICT(name) DO UPDATE SET detail=get_storage_progress.detail||excluded.detail,updated_at=now()",('gc_'+phase,json.dumps({'state':'retrying','reason':type(error).__name__,'batch':batches[phase],'retry_at':time.time()+30})))
             logging.warning('Retention phase retry: %s %s batch=%s',phase,type(error).__name__,batches[phase])
     if errors:health.report('retrying',progress=errors,reason='cleanup_phase_retry')
     return changed

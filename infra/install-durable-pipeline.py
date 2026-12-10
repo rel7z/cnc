@@ -1,6 +1,7 @@
 """Install isolated admission/projection without resetting production work."""
 import argparse,hashlib,json,os,shutil,subprocess,tarfile,time,urllib.request
 from pathlib import Path
+from release_components import digest
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--archive',type=Path,required=True);p.add_argument('--sha256',required=True);p.add_argument('--defer-storage-activation',action='store_true');a=p.parse_args()
 if os.geteuid()!=0:raise RuntimeError('Run as root')
 if hashlib.sha256(a.archive.read_bytes()).hexdigest()!=a.sha256:raise ValueError('Release checksum mismatch')
@@ -12,29 +13,31 @@ with tarfile.open(a.archive) as package:
  package.extractall(stage,filter='data')
 for path in stage.rglob('*'):
  if not path.is_symlink():path.chmod(0o755 if path.is_dir() else 0o644)
-env=dict(os.environ,PATH=str(root/'go-runtime/go/bin')+':'+os.environ['PATH'],GOMAXPROCS='2',GOFLAGS='-p=2',CGO_ENABLED='0',GOCACHE=str(root/'build-cache/cache'),PYTHONPATH=str(stage)+':'+str(stage/'tests'),GET_TEST_DSN='dbname=get_wp_validation user=internet-map host=/var/run/postgresql')
+worker_changed=digest(stage/'get_engine')!=digest(root/'get_engine')
+ui_changed=digest(stage/'web')!=digest(root/'web')
+env=dict(os.environ,PATH=str(root/'go-runtime/go/bin')+':'+os.environ['PATH'],GOMAXPROCS='2',GOFLAGS='-p=2',CGO_ENABLED='0',GOCACHE=str(root/'build-cache/cache'),PYTHONPATH=str(stage)+':'+str(stage/'tests'))
+subprocess.run([root/'venv/bin/python',stage/'infra/run-isolated-regressions.py','--root',stage,'--log',stage/'postgres-validation.log'],check=True,timeout=3600)
 with (stage/'validation.log').open('w') as log:
- for pattern in ['test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_pipeline.py','test_control_isolation.py','test_blocks.py','test_get_v2.py','test_wordpress_live.py','test_cnc_deploy.py']:
-  if not (stage/'tests'/pattern).is_file():raise RuntimeError('Required regression test missing: '+pattern)
-  subprocess.run(['runuser','-u','internet-map','--preserve-environment','--',root/'venv/bin/python','-m','unittest','discover','-s',stage/'tests','-p',pattern,'-q'],cwd=stage,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
- subprocess.run(['go','test','./...'],cwd=stage/'get_engine',env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
- subprocess.run(['go','build','-ldflags=-s -w','-o',stage/'get-agent','.'],cwd=stage/'get_engine',env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
-print('Exact release regression and Go tests passed',flush=True)
+ if worker_changed:subprocess.run(['go','test','./...'],cwd=stage/'get_engine',env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+ if worker_changed:subprocess.run(['go','build','-ldflags=-s -w','-o',stage/'get-agent','.'],cwd=stage/'get_engine',env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+if not worker_changed:shutil.copy2(root/'bin/get-agent',stage/'get-agent')
+print('Exact release regressions passed; unchanged worker artifact retained' if not worker_changed else 'Exact release regression and Go tests passed',flush=True)
 # Extend existing generations across the short admission cutover. No run is reset.
 subprocess.run(['runuser','-u','internet-map','--','psql','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',"SET lock_timeout='5s'; WITH selected AS (SELECT id FROM get_blocks WHERE state='leased' ORDER BY id FOR UPDATE SKIP LOCKED) UPDATE get_blocks b SET expires_at=greatest(b.expires_at,now()+interval '10 minutes') FROM selected s WHERE b.id=s.id;"],check=True,stdout=subprocess.DEVNULL)
 # Build the UI before stopping live services. Turbopack needs local dependencies.
-subprocess.run([root/'venv/bin/python',stage/'infra/dedupe-release-dependencies.py','--root',root,'--apply'],check=True)
-web=stage/'web'
-dependencies=web/'node_modules'
-if dependencies.is_symlink():dependencies.unlink()
-if not dependencies.exists():
- # Linux release directories share a filesystem. Hardlink unchanged immutable
- # dependencies so backend updates do not consume another 0.5GiB each time.
- command=['cp','-al',str((root/'web/node_modules').resolve()),str(dependencies)]
- if subprocess.run(command).returncode:
-  shutil.rmtree(dependencies,ignore_errors=True)
-  subprocess.run(['cp','-a','--reflink=auto',str((root/'web/node_modules').resolve()),str(dependencies)],check=True)
-subprocess.run([root/'runtime/bin/node',web/'node_modules/next/dist/bin/next','build'],cwd=web,env=dict(os.environ,PATH=str(root/'runtime/bin')+':'+os.environ['PATH']),check=True)
+if ui_changed:
+ subprocess.run([root/'venv/bin/python',stage/'infra/dedupe-release-dependencies.py','--root',root,'--apply'],check=True)
+ web=stage/'web'
+ dependencies=web/'node_modules'
+ if dependencies.is_symlink():dependencies.unlink()
+ if not dependencies.exists():
+  # Linux release directories share a filesystem. Hardlink unchanged immutable
+  # dependencies so backend updates do not consume another 0.5GiB each time.
+  command=['cp','-al',str((root/'web/node_modules').resolve()),str(dependencies)]
+  if subprocess.run(command).returncode:
+   shutil.rmtree(dependencies,ignore_errors=True)
+   subprocess.run(['cp','-a','--reflink=auto',str((root/'web/node_modules').resolve()),str(dependencies)],check=True)
+ subprocess.run([root/'runtime/bin/node',web/'node_modules/next/dist/bin/next','build'],cwd=web,env=dict(os.environ,PATH=str(root/'runtime/bin')+':'+os.environ['PATH']),check=True)
 for statement in ["CREATE INDEX CONCURRENTLY IF NOT EXISTS get_receipt_task ON get_attempt_receipts(task_id)","CREATE INDEX CONCURRENTLY IF NOT EXISTS get_gc_empty ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NULL","CREATE INDEX CONCURRENTLY IF NOT EXISTS get_gc_payload ON get_pipeline_inbox(id) WHERE state='projected' AND payload IS NOT NULL"]:
  subprocess.run(['runuser','-u','internet-map','--','psql','-X','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',statement],check=True)
 old={}
@@ -50,14 +53,14 @@ for unit in units:
  current=Path('/etc/systemd/system')/unit
  if current.exists():shutil.copy2(current,unit_rollback/unit)
 campaign_active=subprocess.run(['systemctl','is-active','--quiet','internet-map-wordpress-campaign']).returncode==0
-receipt={'release':a.sha256,'old_links':old,'enabled':False,'time':time.time()};(stage/'rollback.json').write_text(json.dumps(receipt));(stage/'rollback.json').chmod(0o600)
+receipt={'release':a.sha256,'old_links':old,'enabled':False,'time':time.time(),'worker_changed':worker_changed,'ui_changed':ui_changed};(stage/'rollback.json').write_text(json.dumps(receipt));(stage/'rollback.json').chmod(0o600)
 storage_services=['internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer','internet-map-disk-reclaim.service']
-storage_was_active=[name for name in storage_services if subprocess.run(['systemctl','is-active','--quiet',name]).returncode==0]
+storage_was_active=[name for name in storage_services if subprocess.check_output(['systemctl','show','-p','ActiveState','--value',name],text=True).strip() in ('active','activating','deactivating')]
 subprocess.run(['systemctl','stop',*storage_was_active],check=True,timeout=75) if storage_was_active else None
-subprocess.run(['systemctl','stop','internet-map-get-control','internet-map-get-ui'],check=True,timeout=60)
+subprocess.run(['systemctl','stop','internet-map-get-control','internet-map-ingest']+(['internet-map-get-ui'] if ui_changed else []),check=True,timeout=60)
 try:
  for name in old:
-  link=root/('.durable-'+name);link.unlink(missing_ok=True);link.symlink_to(stage/name);os.replace(link,root/name)
+  link=root/('.durable-'+name);link.unlink(missing_ok=True);link.symlink_to(stage/name if name!='web' or ui_changed else old[name]);os.replace(link,root/name)
  code="from get_control.schema import initialize;import psycopg;db=psycopg.connect('dbname=internet_map_get user=internet-map host=/var/run/postgresql',autocommit=True);db.execute(\"SET lock_timeout='15s'\");initialize(db)"
  subprocess.run(['runuser','-u','internet-map','--',root/'venv/bin/python','-c',code],cwd=root,check=True)
  subprocess.run(['runuser','-u','internet-map','--','psql','-X','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c',"INSERT INTO get_storage_progress(name,detail) SELECT 'baseline_'||c.relname,jsonb_build_object('bytes',pg_total_relation_size(c.oid),'rows',greatest(c.reltuples,1)) FROM pg_class c WHERE c.oid IN ('get_results'::regclass,'get_pipeline_inbox'::regclass,'get_dataset_domains'::regclass) ON CONFLICT DO NOTHING"],check=True,stdout=subprocess.DEVNULL)
@@ -77,8 +80,10 @@ try:
    if n==29:raise
    time.sleep(1)
  subprocess.run(['runuser','-u','internet-map','--','psql','-d','internet_map_get','-v','ON_ERROR_STOP=1','-c','UPDATE get_pipeline_config SET enabled=true,worker_ids=NULL WHERE id=1'],check=True,stdout=subprocess.DEVNULL)
- binary=root/'bin/get-agent';shutil.copy2(binary,binary.with_name('get-agent.before-durable-'+a.sha256[:12]));shutil.copy2(stage/'get-agent',binary);binary.chmod(0o755)
- subprocess.run(['systemctl','start','internet-map-get-control','internet-map-get-ui'],check=True)
+ binary=root/'bin/get-agent'
+ if worker_changed:
+  shutil.copy2(binary,binary.with_name('get-agent.before-durable-'+a.sha256[:12]));shutil.copy2(stage/'get-agent',binary);binary.chmod(0o755)
+ subprocess.run(['systemctl','start','internet-map-get-control']+(['internet-map-get-ui'] if ui_changed else []),check=True)
  if not a.defer_storage_activation:subprocess.run(['systemctl','enable','--now','internet-map-result-cleanup','internet-map-cold-archive@results','internet-map-cold-archive@membership','internet-map-disk-reclaim.timer'],check=True)
  if campaign_active:subprocess.run(['systemctl','restart','internet-map-wordpress-campaign'],check=True)
  receipt.update(enabled=True,agent_sha256=hashlib.sha256(binary.read_bytes()).hexdigest());(stage/'receipt.json').write_text(json.dumps(receipt,indent=2))
