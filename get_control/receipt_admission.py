@@ -49,7 +49,16 @@ def accept(db,rows,protocol=2,pipeline=False):
     if protocol not in (2,3):raise ValueError('Unsupported receipt protocol')
     writer=db.execute('SELECT writer FROM get_receipt_control WHERE id=1 FOR SHARE').fetchone()[0]
     ledger.lock_attempts(db,[r[1] for r in rows])
-    cached=existing(db,[str(r[1]) for r in rows],2)
+    # V3 deliberately isolates identities by run. Prune unrelated ledger
+    # partitions rather than probing every historical run on every batch.
+    # The global attempt lock still serializes mixed V2/V3 admission.
+    if protocol==3:
+        scopes={}
+        for row in rows:scopes.setdefault(row[0],[]).append(str(row[1]))
+        cached={}
+        for run,ids in scopes.items():
+            for attempt,values in existing(db,ids,3,run).items():cached.setdefault(attempt,[]).extend(values)
+    else:cached=existing(db,[str(r[1]) for r in rows],2)
     fresh=[];accepted=[]
     for raw in rows:
         run,attempt,task,domain,owner,generation,digest,outcome,authoritative,terminal=raw

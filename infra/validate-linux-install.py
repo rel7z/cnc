@@ -23,7 +23,9 @@ def main():
   end=time.monotonic()+60
   while time.monotonic()<end:
    try:
-    with urllib.request.urlopen('http://127.0.0.1:3510/api/v2/health',timeout=2) as response:
+    values=dict(line.split('=',1) for line in Path('/etc/internet-map/control.env').read_text().splitlines() if '=' in line)
+    request=urllib.request.Request('http://127.0.0.1:3510/api/v2/health',headers={'Authorization':'Bearer '+values['INTERNET_MAP_V2_KEY'].strip(chr(34))})
+    with urllib.request.urlopen(request,timeout=2) as response:
      if response.status==200:return
    except OSError:pass
    time.sleep(.5)
@@ -41,6 +43,9 @@ def main():
    result=subprocess.run([str(a) for a in durable],capture_output=True,text=True)
    assert result.returncode and 'already running' in result.stderr
   run(*durable);wait_health()
+  run('systemctl','start','internet-map-result-cleanup')
+  run(sys.executable,root/'infra/activate-compact-storage.py')
+  assert database("print(db.execute('SELECT writer FROM get_receipt_control').fetchone()[0])")=='compact'
   assert pid('internet-map-get-ui')==ui_pid,'Unchanged dashboard was restarted'
   assert hashlib.sha256((installed/'bin/get-agent').read_bytes()).hexdigest()==agent_sha
   stage=(installed/'get_control').resolve().parent
@@ -53,10 +58,17 @@ def main():
   # Fail one systemd activation after links switch, then exercise real rollback.
   wrapper=temp/'commands';wrapper.mkdir();flag=temp/'fail-once';flag.touch()
   executable=wrapper/'systemctl'
-  executable.write_text('#!/bin/sh\nif [ -e '+str(flag)+' ] && [ "$1" = "enable" ]; then rm '+str(flag)+'; exit 71; fi\nexec /usr/bin/systemctl "$@"\n');executable.chmod(0o755)
-  failed=subprocess.run([str(a) for a in durable],env=dict(os.environ,PATH=str(wrapper)+':'+os.environ['PATH']))
+  executable.write_text('#!/bin/sh\nif [ -e '+str(flag)+' ] && [ "$1" = "start" ] && [ "$2" = "internet-map-get-control" ]; then rm '+str(flag)+'; exit 71; fi\nexec /usr/bin/systemctl "$@"\n');executable.chmod(0o755)
+  original_gate=(root/'get_engine/cpu_gate.go').read_bytes()
+  try:
+   (root/'get_engine/cpu_gate.go').write_bytes(original_gate+b'\n// Isolated rollback fixture build identity.\n')
+   variant=temp/'variant.tar.gz';variant_sha,_=manager.make_package(root,None,variant,standalone=True)
+  finally:(root/'get_engine/cpu_gate.go').write_bytes(original_gate)
+  variant_command=[sys.executable,root/'infra/install-durable-pipeline.py','--archive',variant,'--sha256',variant_sha,'--defer-storage-activation']
+  failed=subprocess.run([str(a) for a in variant_command],env=dict(os.environ,PATH=str(wrapper)+':'+os.environ['PATH']))
   assert failed.returncode,'Injected activation failure was ignored'
   wait_health();assert (installed/'get_control').resolve().parent==stage
+  assert hashlib.sha256((installed/'bin/get-agent').read_bytes()).hexdigest()==agent_sha,'Worker artifact did not roll back'
   run(*durable);wait_health()
   # A rollback to an incompatible module is refused by the stable guard.
   incompatible=temp/'old-ledger.py';incompatible.write_text('READER_VERSION=0\n');incompatible.chmod(0o644);temp.chmod(0o755)

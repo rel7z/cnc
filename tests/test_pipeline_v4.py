@@ -158,3 +158,16 @@ class CompactPipelineTests(unittest.TestCase):
   self.assertIsNotNone(self.db.execute('SELECT to_regclass(%s)',(partition,)).fetchone()[0])
   receipt_retention.expire(self.db)
   self.assertIsNone(self.db.execute('SELECT to_regclass(%s)',(partition,)).fetchone()[0])
+ def test_concurrent_compact_duplicate_admission_counts_once(self):
+  from concurrent.futures import ThreadPoolExecutor
+  import psycopg,threading
+  self.enable();b=blocks.claim(self.db,'w1');values=[self.result(t) for t in b['targets']];barrier=threading.Barrier(2)
+  def send():
+   with psycopg.connect(os.environ['GET_TEST_DSN'],autocommit=True) as other:
+    other.execute('SET search_path TO '+self.schema);other.execute("SET statement_timeout='5s'");barrier.wait(timeout=5)
+    return blocks.submit(other,'w1',b['id'],1,values,deferred=True,protocol=3)
+  with ThreadPoolExecutor(max_workers=2) as pool:answers=list(pool.map(lambda _:send(),range(2)))
+  for answer in answers:self.assertEqual(set(answer['persisted']),{v['attempt_id'] for v in values})
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_receipt_ledger').fetchone()[0],2)
+  self.assertEqual(self.db.execute('SELECT count(*) FROM get_journal_hot').fetchone()[0],2)
+  self.assertEqual(self.db.execute('SELECT sum(attempts) FROM get_admission_seconds').fetchone()[0],2)
