@@ -1,0 +1,36 @@
+name: Isolated Linux reliability
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/internet-map-single-file-recovery]
+permissions:
+  contents: read
+concurrency:
+  group: isolated-reliability-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  disposable-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IMAP_DISPOSABLE_CI: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+      NODE_OPTIONS: --max-old-space-size=1536
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare disposable VM
+        run: sudo apt-get update && sudo apt-get install -y python3-venv postgresql-16 iproute2 curl xz-utils
+      - name: Exercise real installers and systemd recovery
+        run: sudo --preserve-env=IMAP_DISPOSABLE_CI,GITHUB_ACTIONS,NODE_OPTIONS,NEXT_TELEMETRY_DISABLED python3 infra/validate-linux-install.py
+      - name: Collect isolated service logs
+        if: always()
+        run: |
+          mkdir -p /tmp/imap-ci-artifacts
+          sudo journalctl --no-pager -u 'internet-map-*' -n 500 > /tmp/imap-ci-artifacts/services.log
+          sudo find /opt/internet-map/releases -maxdepth 2 -name '*validation.log' -exec cp '{}' /tmp/imap-ci-artifacts/ \; 2>/dev/null || true
+          sudo chmod -R a+rX /tmp/imap-ci-artifacts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-linux-logs
+          path: /tmp/imap-ci-artifacts

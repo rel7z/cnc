@@ -64,10 +64,10 @@ def record(db,owner):
             min((i.payload->>'observed_at')::timestamptz) OVER(PARTITION BY t.domain_id,p->>'slug') AS first_seen,
             (i.payload->>'observed_at')::timestamptz AS last_seen,p->'asset_paths' AS paths,p->'version_hints' AS hints,
             i.payload->'plugin_scan'->>'state' AS coverage
-        FROM get_incoming i JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id
+        FROM get_incoming i JOIN get_accepted_receipts a ON a.attempt_id=i.attempt_id
         JOIN get_tasks t ON t.id=i.id JOIN get_domains d ON d.id=t.domain_id
         CROSS JOIN LATERAL jsonb_array_elements(coalesce(i.payload->'plugin_scan'->'plugins','[]'::jsonb)) p
-        WHERE a.authoritative AND t.state='leased' AND t.owner=%s AND t.generation=i.generation
+        WHERE a.authoritative AND a.fresh AND t.state='leased' AND t.owner=%s AND t.generation=i.generation
         AND i.outcome='http_response' AND i.payload->'plugin_scan'->>'state' IN ('complete','partial')
         AND regexp_replace(lower(substring(i.payload->>'final_url' from '^https?://([^/:?#]+)')),'^www\\.','')=regexp_replace(d.host,'^www\\.','')
         ORDER BY t.domain_id,p->>'slug',(i.payload->>'observed_at')::timestamptz DESC

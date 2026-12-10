@@ -5,7 +5,7 @@ import logging
 import os
 import time
 from uuid import UUID,uuid4,uuid5
-from . import wordpress_live,plugin_search,pipeline
+from . import wordpress_live,plugin_search,pipeline,journal
 from .service_health import Health,configure,infrastructure_error
 
 
@@ -129,7 +129,7 @@ def step(db,worker=0,workers=4,size=1024):
             position=(start+n)%len(choices);partition=choices[position]
             _positions[key]=(position+1)%len(choices)
             if not db.execute('SELECT pg_try_advisory_xact_lock(174981,%s)',(partition,)).fetchone()[0]:continue
-            rows=db.execute("SELECT e.id,e.run_id,e.attempt_id,e.task_id,e.domain_id,e.host,e.generation,e.outcome,e.terminal,e.payload,e.dataset_id,e.protocol,p.policy FROM get_pipeline_inbox e JOIN get_pipeline_run_profiles p ON p.run_id=e.run_id WHERE e.partition=%s AND e.state='ready' ORDER BY e.id LIMIT %s FOR UPDATE OF e SKIP LOCKED",(partition,size)).fetchall()
+            rows=db.execute("SELECT e.id,e.run_id,e.attempt_id,e.task_id,e.domain_id,e.host,e.generation,e.outcome,e.terminal,e.payload,e.dataset_id,e.protocol,p.policy FROM get_journal_rows e JOIN get_pipeline_run_profiles p ON p.run_id=e.run_id WHERE e.partition=%s AND e.state='ready' ORDER BY e.id LIMIT %s",(partition,size)).fetchall()
             if not rows:continue
             ids=[r[0] for r in rows]
             try:
@@ -137,17 +137,17 @@ def step(db,worker=0,workers=4,size=1024):
             except Exception as error:
                 if infrastructure_error(error):raise
                 logging.exception('Projection failed; durable inbox retained')
-                if max(db.execute('SELECT failures FROM get_pipeline_inbox WHERE id=ANY(%s)',(ids,)).fetchall())[0]>=2:
+                if max(db.execute('SELECT failures FROM get_journal_rows WHERE id=ANY(%s)',(ids,)).fetchall())[0]>=2:
                     for row in rows:
                         try:
                             with db.transaction():materialize(db,[row],partition)
-                            db.execute("UPDATE get_pipeline_inbox SET state='projected',projected_at=now(),error=NULL WHERE id=%s",(row[0],))
+                            journal.mark(db,[row[0]],'projected')
                         except Exception as isolated:
                             if infrastructure_error(isolated):raise
-                            db.execute("UPDATE get_pipeline_inbox SET state='quarantined',failures=failures+1,error=%s WHERE id=%s",(type(isolated).__name__,row[0]))
-                else:db.execute('UPDATE get_pipeline_inbox SET failures=failures+1,error=%s WHERE id=ANY(%s)',(type(error).__name__,ids))
+                            journal.mark(db,[row[0]],'quarantined',type(isolated).__name__)
+                else:journal.mark(db,ids,error=type(error).__name__)
                 return len(rows)
-            db.execute("UPDATE get_pipeline_inbox SET state='projected',projected_at=now(),error=NULL WHERE id=ANY(%s)",(ids,))
+            journal.mark(db,ids,'projected')
             return len(rows)
     return 0
 
@@ -155,7 +155,7 @@ def step(db,worker=0,workers=4,size=1024):
 def aggregate(db):
     with db.transaction():
         if not db.execute("SELECT pg_try_advisory_xact_lock(174982,0)").fetchone()[0]:return False
-        db.execute("UPDATE get_pipeline_health SET projection_lag_seconds=coalesce((SELECT extract(epoch FROM now()-received_at) FROM get_pipeline_inbox WHERE state='ready' ORDER BY received_at LIMIT 1),0),quarantined=(SELECT count(*) FROM get_pipeline_inbox WHERE state='quarantined'),archive_lag_seconds=coalesce((SELECT extract(epoch FROM now()-created_at) FROM get_pipeline_archives WHERE state='pending' ORDER BY created_at LIMIT 1),0),observed_at=now() WHERE id=1")
+        db.execute("UPDATE get_pipeline_health SET projection_lag_seconds=coalesce((SELECT extract(epoch FROM now()-received_at) FROM get_journal_rows WHERE state='ready' ORDER BY received_at LIMIT 1),0),quarantined=(SELECT count(*) FROM get_journal_rows WHERE state='quarantined'),archive_lag_seconds=coalesce((SELECT extract(epoch FROM now()-created_at) FROM get_pipeline_archives WHERE state='pending' ORDER BY created_at LIMIT 1),0),observed_at=now() WHERE id=1")
         counts=db.execute('SELECT run_id,partition,terminal,responses,attempts,temporary,wp_added,verified,probable,applied_terminal,applied_responses,applied_attempts,applied_temporary,applied_wp,applied_verified,applied_probable FROM get_pipeline_counts WHERE attempts!=applied_attempts OR wp_added!=applied_wp ORDER BY run_id,partition FOR UPDATE').fetchall()
         totals={};wp=0
         for row in counts:

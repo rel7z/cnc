@@ -204,6 +204,7 @@ func (b *blockEngine) renew(ctx context.Context) error {
 	responses := b.a.Responses.Load()
 	temporary := b.a.Temporary.Load()
 	cpu, available := resources()
+	b.a.updateCPUGate(cpu)
 	used, limit := cgroupMemory()
 	growing := pending > 16384 && pending > b.previousPending
 	if growing {
@@ -223,7 +224,7 @@ func (b *blockEngine) renew(ctx context.Context) error {
 		b.a.Limit.Store(nextConcurrency(b.a.Limit.Load(), b.effectiveCeiling(), max(responses-b.previousResponses, completed-b.previousCompleted), cpu, b.saturated, b.baseline.degraded, pressure))
 	}
 
-	metrics := map[string]any{"version": "go-durable-pipeline-v3", "capabilities": []string{"dataset_blocks_v1", "durable_results_v3"}, "local_queue_depth": queued, "spool_pending": pending, "active": b.a.Active.Load(), "concurrency": b.a.Limit.Load(), "completed_total": b.a.Completed.Load(), "completed_per_second": float64(b.a.Completed.Load()) / max(1, time.Since(b.started).Seconds()), "persisted_per_second": float64(b.persisted.Load()) / max(1, time.Since(b.started).Seconds()), "target_wait_seconds": float64(b.waited.Load()) / 1e9, "heap_bytes": mem.Alloc, "cpu_percent": cpu, "available_memory_bytes": available, "resource_pressure": pressure, "http_responses_per_second": float64(responses-b.previousResponses) / elapsed}
+	metrics := map[string]any{"version": "go-durable-pipeline-v3", "capabilities": []string{"dataset_blocks_v1", "durable_results_v3"}, "local_queue_depth": queued, "spool_pending": pending, "active": b.a.Active.Load(), "concurrency": b.a.Limit.Load(), "completed_total": b.a.Completed.Load(), "completed_per_second": float64(b.a.Completed.Load()) / max(1, time.Since(b.started).Seconds()), "persisted_per_second": float64(b.persisted.Load()) / max(1, time.Since(b.started).Seconds()), "target_wait_seconds": float64(b.waited.Load()) / 1e9, "heap_bytes": mem.Alloc, "cpu_percent": cpu, "cpu_dispatch_paused": b.a.CPUPaused.Load(), "available_memory_bytes": available, "resource_pressure": pressure, "http_responses_per_second": float64(responses-b.previousResponses) / elapsed}
 	var response struct {
 		Renewed []struct {
 			ID    string `json:"id"`
@@ -287,7 +288,7 @@ func (b *blockEngine) dispatch(ctx context.Context) error {
 		return err
 	}
 	// Leave the disk spool bounded if the controller cannot accept results.
-	if pending >= 100000 {
+	if b.a.CPUPaused.Load() || pending >= 100000 {
 		return nil
 	}
 	var disk syscall.Statfs_t

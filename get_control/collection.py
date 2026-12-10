@@ -110,7 +110,7 @@ def submit(db,owner,body):
 
 class RemoteCTClient:
     """One campaign CT thread schedules network work on the same CNC fleet."""
-    def __init__(self,db):self.db=db
+    def __init__(self,db,waiting=None):self.db=db;self.waiting=waiting or (lambda reason:None)
     def fetch(self,seed):
         seed=normalize(seed)
         self.db.execute("INSERT INTO get_collection_jobs(kind,seed) VALUES ('crtsh',%s) ON CONFLICT DO NOTHING",(seed,))
@@ -126,5 +126,5 @@ class RemoteCTClient:
                     if error.get('http_status'):raise urllib.error.HTTPError('https://crt.sh/',error['http_status'],'Remote source error',{},None)
                     raise OSError('Remote CT source unavailable')
                 return result['hosts'],result['sha256'],result['stats']
-            time.sleep(1)
+            self.waiting('waiting_worker');time.sleep(1)
         raise TimeoutError('Remote CT request remains queued; checkpoint retained')

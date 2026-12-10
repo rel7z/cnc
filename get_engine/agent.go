@@ -72,6 +72,8 @@ type Agent struct {
 	Responses         atomic.Int64
 	Temporary         atomic.Int64
 	pendingCount      atomic.Int64
+	CPUPaused         atomic.Bool
+	cpuCoolWindows    int
 	leases            sync.Map
 	uploading         sync.Map
 	UploadReserved    atomic.Int64
@@ -159,7 +161,7 @@ func (a *Agent) acquire(ctx context.Context, targets chan<- Target) error {
 			available = hostAvailableMemory()
 			nextMemory = time.Now().Add(time.Second)
 		}
-		if available > 0 && available < 224<<20 {
+		if a.CPUPaused.Load() || (available > 0 && available < 224<<20) {
 			if !pause(ctx, 250*time.Millisecond) {
 				break
 			}
@@ -217,7 +219,7 @@ func (a *Agent) execute(ctx context.Context, targets <-chan Target, results chan
 		case <-ctx.Done():
 			return nil
 		}
-		for a.Active.Load() >= a.Limit.Load() {
+		for a.Active.Load() >= a.Limit.Load() || a.CPUPaused.Load() {
 			if a.slotSignal != nil {
 				select {
 				case <-a.slotSignal:
@@ -494,6 +496,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			var mem runtime.MemStats
 			runtime.ReadMemStats(&mem)
 			hostCPU, available := resources()
+			a.updateCPUGate(hostCPU)
 			procCPU := processCPUPercent()
 			// Separate co-tenant CPU noise from agent saturation: if get-agent uses <35% of CPU
 			// while a co-tenant spikes host CPU, allow scaling up until genuine saturation.
@@ -531,7 +534,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 				a.Limit.Store(limit)
 				a.notifySlot()
 			}
-			metrics := map[string]any{"version": "go-wordpress-plugins-v10", "concurrency": a.Limit.Load(), "active": a.Active.Load(), "buffered_leases": 0, "spool_pending": a.pending(), "completed_per_second": float64(delta) / elapsed, "http_responses_per_second": float64(responses-previousResponses) / elapsed, "temporary_errors_per_second": float64(bad) / elapsed, "heap_bytes": mem.Alloc, "cpu_percent": hostCPU, "agent_cpu_percent": procCPU, "available_memory_bytes": available}
+			metrics := map[string]any{"version": "go-wordpress-plugins-v10", "concurrency": a.Limit.Load(), "active": a.Active.Load(), "buffered_leases": 0, "spool_pending": a.pending(), "completed_per_second": float64(delta) / elapsed, "http_responses_per_second": float64(responses-previousResponses) / elapsed, "temporary_errors_per_second": float64(bad) / elapsed, "heap_bytes": mem.Alloc, "cpu_percent": hostCPU, "cpu_dispatch_paused": a.CPUPaused.Load(), "agent_cpu_percent": procCPU, "available_memory_bytes": available}
 			metrics["first_pass_per_second"] = float64(firstDelta) / elapsed
 			metrics["first_pass_temporary_per_second"] = float64(firstErrors) / elapsed
 			metrics["baseline_temporary_error_ratio"] = errors.value

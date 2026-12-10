@@ -1,5 +1,6 @@
 """Install an immutable Internet Map release on an existing Linux controller."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -107,6 +108,8 @@ def main():
     parser.add_argument('--archive',type=Path,required=True);parser.add_argument('--sha256',required=True)
     args=parser.parse_args()
     if os.geteuid()!=0:raise RuntimeError('Run controller installation as root')
+    install_lock=Path('/run/lock/internet-map-controller-deploy.lock').open('a')
+    fcntl.flock(install_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     with args.archive.open('rb') as source:
         if hashlib.file_digest(source,'sha256').hexdigest()!=args.sha256:raise RuntimeError('Release archive checksum mismatch')
     before={} if args.standalone else snapshot_cnc();ROOT.mkdir(parents=True,exist_ok=True)
@@ -118,7 +121,12 @@ def main():
         env=dict(os.environ,DEBIAN_FRONTEND='noninteractive',NEEDRESTART_MODE='l')
         run(['apt-get','update'],env=env);run(['apt-get','install','-y','--no-upgrade',*missing],env=env)
     releases=ROOT/'releases';releases.mkdir(exist_ok=True)
-    stage=releases/args.sha256[:20];stage.mkdir(exist_ok=True)
+    stage=releases/args.sha256[:20]
+    if stage.exists() and not (stage/'READY').exists():
+        if any((ROOT/name).resolve().is_relative_to(stage) for name in ['get_control','web'] if (ROOT/name).exists()):
+            raise RuntimeError('Incomplete active release preserved; refusing in-place extraction')
+        os.replace(stage,stage.with_name(stage.name+'.incomplete-'+str(time.time_ns())))
+    stage.mkdir(exist_ok=True)
     if not (stage/'READY').exists():
         unpack(args.archive,stage)
         for path in stage.rglob('*'):

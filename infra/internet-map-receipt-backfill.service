@@ -1,0 +1,25 @@
+[Unit]
+Description=Internet Map verified legacy receipt backfill
+After=internet-map-ingest.service network-online.target
+[Service]
+Type=exec
+User=internet-map
+WorkingDirectory=/opt/internet-map
+EnvironmentFile=/etc/internet-map/control.env
+EnvironmentFile=-/etc/internet-map/wordpress-backup.env
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.receipt_migration --backfill
+Restart=on-failure
+RestartSec=30
+MemoryHigh=256M
+MemoryMax=512M
+CPUQuota=50%
+Nice=15
+TimeoutStopSec=40
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/internet-map
+UMask=0077
+[Install]
+WantedBy=multi-user.target

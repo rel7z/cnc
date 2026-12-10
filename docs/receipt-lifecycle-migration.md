@@ -1,55 +1,107 @@
-# Receipt lifecycle migration
+# Receipt lifecycle and recovery (reader v2)
 
-## Compatibility release (2026-12-10)
+This release implements the compact writer. It replaces the first compatibility
+release; it does not assert that the production lifecycle canary has passed.
 
-This is the first stage, not the completed compact-writer migration.
+## Admission and replay
 
-Implemented:
+All generic, block, synchronous and deferred admission paths share one immutable
+receipt decision. Receipt, journal, checkpoint and counters commit together.
+No fresh observation receives a durable ACK before that transaction commits.
+V2 attempt UUID collisions remain global; V3 is scoped by run. Synchronous V3
+results use a deterministic per-run result UUID without changing receipt IDs.
+Exact replays under storage pressure return the committed decision; a mixed
+fresh/replay request is held atomically. Replay does not recreate GC'd results.
 
-- Compact ledger partitioned by run, one `(attempt_id, run_id)` primary index.
-  SHA-256 uses `cnc-receipt-v1\0` followed by UTF-8 compact JSON of the exact
-  legacy `(task_id, owner, generation, outcome, payload_sha256)` tuple.
-- Shared compatibility reads on generic and block admission. Exact compact
-  replays bypass writes, including generic replay after task GC. V2 collisions
-  are global; V3 lookup is run-scoped. New observations still use legacy writers.
-- Sorted transaction-scoped attempt locks in the future compact insert adapter.
-  Its caller must commit receipt, journal, checkpoint and counters together.
-- Central receipt expiry only after a finished/stopped run has aged seven days.
-- Closed-block lifecycle proof, built with durable cursors in chunks of at most
-  1,000 events/members. Unprojected, quarantined, unarchived or hot data prevents
-  sealing. Verified S3 archive receipts and the source checkpoint hash survive
-  inbox deletion. Existing receipt FKs still protect legacy tasks.
-- Task GC reads a bounded source membership range plus that proof; it can finish
-  after inbox GC. It never deletes an unarchived result to make a task eligible.
-- GC counters survive transient failures. Successful relation rewrites reset the
-  size/count baseline, preventing hourly rewrites based on obsolete row counts.
-- Installer uses a disposable socket-only PostgreSQL cluster for regressions,
-  drains activating/deactivating maintenance, restarts ingestion for reader
-  cutover, and preserves unchanged worker binaries and UI services.
+Compact receipts retain `(run_id, attempt_id, identity_hash, flags)` with one
+primary index per run. The SHA-256 fingerprint preserves the exact original
+identity tuple and namespace. Finished/stopped run receipts remain online for
+seven days; active runs and quarantine remain protected.
 
-Validation: isolated PostgreSQL suite; random 100,000-row UUID ledger measured
-165.72 bytes/attempt including its index (target <=180). This is a layout
-measurement, not a full-run capacity guarantee.
+## Cutover and rollback floor
 
-## Required before compact-only cutover
+The combined Manager now has a separately checkpointed `compact_storage` phase,
+after controller and worker verification. It runs
+`infra/activate-compact-storage.py`, which verifies fresh controller, ingest,
+archive, cleanup and four projector readers, plus the stable reader guard.
+It then enables the compact writer, 15-minute journal and capacity policy, and
+starts supervised legacy receipt backfill. A failed readiness check preserves
+legacy metadata and fails that deployment phase; retry resumes safely.
 
-Do not set `get_receipt_control.writer='compact'` with this release. It is a
-migration marker reserved for the next writer release; current writers remain
-legacy. Do not prune/drop old receipt tables or raise the reader floor yet.
+For a manually staged rollout, use the installed Python as the service user:
 
-Still required:
+```sh
+python -m get_control.receipt_migration                 # status only
+python -m get_control.receipt_migration --activate      # gated mutation
+python -m get_control.receipt_migration --backfill      # bounded, resumable
+python -m get_control.receipt_migration --measure-run RUN_UUID
+```
 
-1. Atomic shared compact writer for every admission path, including safe replay
-   under disk pressure and full v2/v3 collision fencing under concurrent writes.
-2. Bounded full-metadata S3 backfill, restored-content verification, exact
-   count/identity comparison, then removal of old online metadata. Establish and
-   enforce the minimum-reader floor in both deployment and rollback.
-3. Fifteen-minute hot journal partitions, separate quarantine/replay handling,
-   and one-hour admission counters replacing receipt timestamp queries.
-4. Measured index bloat remediation and a full 50-million-target forecast using
-   observed attempts/terminal ratio, 20% variable headroom and >=40 GiB reserve.
-5. Full failure matrix and at least 24 hours of production lifecycle canary.
-   Short tests or healthy services do not satisfy that acceptance criterion.
+Load the existing private service environment; do not paste credentials into
+commands or Git. `minimum_reader` never decreases. The root-owned
+`/opt/internet-map/bin/reader-guard.py` and systemd ExecStartPre drop-ins live
+outside release symlinks. After cutover, a pre-v2 release cannot be restarted as
+rollback. Roll forward to a compatible release instead.
 
-No private processor programs are part of this migration. No worker jobs,
-inputs, corpus membership, domain deduplication or `wordpress.txt` are reset.
+Old full receipt metadata is exported in batches of at most 1,024 records,
+compressed, uploaded, restored and compared with both the captured and current
+metadata. The compact identities/flags and prune count must also match in the
+same commit. S3 failure or corruption leaves the original rows intact. Committed
+archive manifests remain online; pending membership resumes after interruption.
+No successful archive means no pruning.
+
+## Storage lifecycle and capacity
+
+- Hot journal: 15-minute RANGE partitions, precreated four hours ahead. Existing
+  legacy journal is read through the same view without a table rewrite/attach.
+- Detail remains online at least 30 minutes. Only aged, fully projected,
+  archive-verified buckets with block lifecycle proof can be dropped. Quarantine
+  is a separate table; replay atomically moves it to the current hot bucket.
+- Normal writes/projection/archive marking are bulk physical-table operations,
+  avoiding one compatibility trigger per event. All readers use the shared view.
+- Admission throughput counters are grouped per run/worker/second and expire
+  after one hour. They do not require scanning an ever-growing receipt heap.
+- Capacity admission uses observed attempts/terminal ratio, ledger and inventory
+  cost, bounded resident detail, 20% variable headroom and a 40 GiB free reserve.
+  Existing runs are not reset. Without a sample, only a <=1,000-host canary is
+  admitted. Finish and measure a 1,000-host canary before releasing a large corpus;
+  `waiting_capacity` is intentional and must not trigger watchdog restarts.
+- `get_control.index_maintenance.audit/maintain` targets only the known
+  unassigned-claim partial index. Rebuild requires measured >4x bloat, sufficient
+  temporary space, ownership and a 24-hour cooldown; uses REINDEX CONCURRENTLY.
+  It never runs a blind table rewrite during startup.
+
+## Progress and recovery
+
+Independent spawned CC/CT source processes retain their own DB/network progress.
+One stuck source cannot block its peer. Children exit when their parent exits.
+Campaign settings and existing source checkpoints are reused at service restart.
+Initial legacy claim counting is keyset-bounded and fenced against new claims.
+
+The monitor distinguishes pause, empty source, unavailable worker, provider
+cooldown/lock, CPU/memory/disk/capacity backpressure, running, recovery and blocked.
+Heartbeat alone is not completed work. Ready work without progress for 60 seconds
+gets three checks ten seconds apart, so the first recovery is at 90 seconds.
+Recovery is component-specific, no more than once per ten minutes or three times
+per hour, with decisions persisted before action. Pauses never auto-resume.
+CPU above 90% holds new worker requests; two cool heartbeat windows at <=85%
+resume dispatch while uploads/heartbeats/spool drain remain alive.
+
+## Validation scope
+
+Local PostgreSQL fixtures cover transaction rollback, exact replay under disk
+pressure, v2/v3 collisions, quarantine, corrupt/failed S3 restore, partition age,
+capacity refusal and real ready-worker backlog. Go race tests cover worker
+execution and CPU hysteresis; the UI builds with TypeScript validation.
+
+`infra/soak-pipeline.py` is opt-in and refuses a production DSN. It exercises
+admission/projection/archive/retention, worker outbox replay, DB reconnections,
+atomic TXT publication, and regeneration after output deletion, with FakeS3.
+Its report pins source hashes and actual elapsed duration. Synthetic transport
+profiles at 64/256/1024/8192 concurrency are not Internet throughput claims.
+
+The `Isolated Linux reliability` workflow runs actual installers and systemd on
+a disposable Ubuntu VM: deploy lock, immutable resume, unchanged UI/artifact,
+activation rollback, reader floor, paused run/input preservation, PostgreSQL
+restart and a SIGSTOP-stuck projector. No cloud account or private program is
+used. A 24-hour production canary remains a separate rollout requirement.

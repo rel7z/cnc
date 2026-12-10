@@ -85,6 +85,7 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,le
             except ValueError:return json_response({'error':'Expected JSON object'},400)
             if not isinstance(request['body'],dict):return json_response({'error':'Expected JSON object'},400)
         try:return await handler(request)
+        except __import__('get_control.capacity',fromlist=['CapacityHeld']).CapacityHeld as error:return json_response({'error':str(error),'code':'capacity_held','forecast':error.forecast},409)
         except (ValueError,KeyError,TypeError) as error:return json_response({'error':str(error)[:200]},400)
         except __import__('psycopg').errors.UniqueViolation:return json_response({'error':'That name or identity already exists'},409)
 
@@ -264,12 +265,18 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,le
         return json_response({'revoked':True})
     async def agent(request):
         owner=request['worker'];action=request.match_info['action'];body=request['body']
+        protocol=3 if request.path.startswith('/api/v3/') else 2
         if action in ('blocks-submit','submit') and ingest_url:
             from aiohttp import ClientSession,ClientTimeout
             async with ClientSession(timeout=ClientTimeout(total=30)) as session:
                 async with session.post(ingest_url+request.path,json=body,headers={'Authorization':request.headers['Authorization']}) as response:
                     data=await response.read()
                     return web.Response(body=data,status=response.status,headers={'Content-Type':'application/json','Cache-Control':'no-store',**({'Retry-After':response.headers['Retry-After']} if response.headers.get('Retry-After') else {})})
+        if action in ('blocks-submit','submit'):
+            from .ingestion import admit_request
+            started=time.perf_counter();response=await operate(admit_request,root,owner,action,body,protocol)
+            if response.get('overloaded'):return web.json_response(response,status=503,headers={'Retry-After':'2'})
+            work.set();return json_response(dict(response,controller_submit_ms=(time.perf_counter()-started)*1000))
         if action=='collection-claim':
             return json_response({'job':await operate(collection.claim,owner)})
         if action=='collection-heartbeat':
@@ -301,7 +308,7 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,le
             tuning=await query('SELECT tuning FROM get_workers WHERE id=%s',(owner,),True)
             return json_response({'renewed':renewed,'tuning':tuning['tuning']})
         if action=='submit':
-            started=time.perf_counter();ids=await operate(store.submit,owner,body['results']);work.set()
+            started=time.perf_counter();ids=await operate(store.submit,owner,body['results'],protocol,body.get('run_id'));work.set()
             return json_response({'persisted':ids,'controller_submit_ms':(time.perf_counter()-started)*1000})
         raise web.HTTPNotFound()
     async def results(request):
@@ -340,7 +347,8 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,le
     async def replay_projection(request):
         ids=request['body'].get('event_ids')
         if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(type(x) is not int or x<1 for x in ids):raise ValueError('Choose1..1000 quarantined event IDs')
-        rows=await query("UPDATE get_pipeline_inbox SET state='ready',failures=0,error=NULL WHERE id=ANY(%s) AND state='quarantined' AND payload IS NOT NULL RETURNING id",(ids,))
+        from .journal import replay
+        rows=await operate(replay,ids)
         return json_response({'requeued':[r['id'] for r in rows]})
     async def export(request):
         run=UUID(request.query['run']);kind=request.query.get('format','txt')
@@ -364,7 +372,7 @@ def application(pool,data_dir,admin_key,storage=None,schema_initialized=False,le
     async def health(request):
         try:
             await asyncio.wait_for(query('SELECT 1 AS ready',(),True),2)
-            return json_response({'status':'ready','checked_at':datetime.now().astimezone().isoformat()})
+            return json_response({'status':'ready','reader_version':__import__('get_control.receipt_ledger',fromlist=['READER_VERSION']).READER_VERSION,'checked_at':datetime.now().astimezone().isoformat()})
         except Exception:
             return json_response({'status':'unavailable','error':'Database control connection unavailable'},503)
     async def metrics(request):
@@ -460,6 +468,12 @@ def main():
         if args.init:
             from .schema import initialize
             with pool.connection() as db:initialize(db)
+        with pool.connection() as db:
+            from .receipt_ledger import reader_guard
+            reader_guard(db)
+            if db.execute('SELECT enabled FROM get_journal_config WHERE id=1').fetchone()[0]:
+                from .journal import ensure_windows
+                ensure_windows(db)
         app=application(pool,args.data_dir,os.environ['INTERNET_MAP_V2_KEY'],ingest.Storage(os.environ.get('GET_DATASET_STORAGE','s3')),schema_initialized=args.init,lease_pool=leases,ingest_url=os.environ.get('GET_INGEST_URL'),control_pool=control,control_executor=control_threads,lease_executor=lease_threads)
         web.run_app(app,host=args.host or ['127.0.0.1'],port=args.port,access_log=None)
 

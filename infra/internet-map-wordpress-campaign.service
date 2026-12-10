@@ -6,9 +6,10 @@ Wants=network-online.target
 ExecStartPre=/usr/bin/pg_isready -q -t 5 -d internet_map_get
 User=internet-map
 WorkingDirectory=/opt/internet-map
+Environment=GET_CAMPAIGN_WORKER=all GET_CAMPAIGN_MIN_WORKERS=8
 EnvironmentFile=/etc/internet-map/control.env
-ExecStart=/opt/internet-map/venv/bin/python -m get_control.campaign --worker get-internet-map-local --target 10000000 --canary-size 1000 --batch-size 50000
-Restart=always
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.campaign --worker ${GET_CAMPAIGN_WORKER} --min-workers ${GET_CAMPAIGN_MIN_WORKERS} --resume-settings --target 10000000 --canary-size 1000 --batch-size 50000
+Restart=on-failure
 RestartSec=15
 TimeoutStopSec=75
 Nice=15

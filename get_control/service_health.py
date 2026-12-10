@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import time
 import threading
+import tempfile
 
 ROOT=Path(os.environ.get('GET_SERVICE_HEALTH_ROOT','/var/lib/internet-map/service-health'))
 
@@ -40,17 +41,21 @@ class Health:
         # Bound disk churn at high projection throughput. Errors are immediate.
         if state=='healthy' and now-self.last_write<5:return
         self.root.mkdir(parents=True,exist_ok=True)
-        value=dict(service=self.name,pid=os.getpid(),state=state,reason=reason,
+        from .receipt_ledger import READER_VERSION
+        value=dict(service=self.name,pid=os.getpid(),state=state,reason=reason,reader_version=READER_VERSION,
                    observed_at=now,last_success_at=self.last_success,progress=progress)
-        path=self.root/(self.name+'.json');temp=path.with_suffix('.'+str(os.getpid())+'.tmp')
-        temp.write_text(json.dumps(value));temp.chmod(0o640);os.replace(temp,path)
+        path=self.root/(self.name+'.json');fd,name=tempfile.mkstemp(prefix='.health-',dir=self.root)
+        try:
+            with os.fdopen(fd,'w') as output:json.dump(value,output)
+            os.chmod(name,0o644 if os.geteuid()==0 else 0o640);os.replace(name,path)
+        finally:Path(name).unlink(missing_ok=True)
         self.last_write=now
     def pulse(self):self.report()
 
 
 def statuses(root=None):
     root=Path(root) if root is not None else ROOT;now=time.time();result={}
-    for name in ['projector-'+str(i) for i in range(4)]+['archive','campaign','cleanup','cold-results','cold-membership']:
+    for name in ['projector-'+str(i) for i in range(4)]+['archive','campaign','cleanup','cold-results','cold-membership','progress-monitor','receipt-backfill']:
         try:
             value=json.loads((root/(name+'.json')).read_text())
             value['age_seconds']=max(0,round(now-value['observed_at'],1))

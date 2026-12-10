@@ -9,7 +9,7 @@ import hashlib
 import json
 from uuid import UUID
 
-READER_VERSION=1
+READER_VERSION=2
 AUTHORITATIVE=1
 TERMINAL=2
 PIPELINE=4
@@ -90,6 +90,13 @@ def match(receipts,expected):
     return True
 
 
+def lock_attempts(db,ids):
+    from psycopg.pq import TransactionStatus
+    if db.info.transaction_status!=TransactionStatus.INTRANS:raise RuntimeError('Attempt locks require caller transaction')
+    keys=sorted({int.from_bytes(hashlib.sha256(UUID(str(x)).bytes).digest()[:8],'big',signed=True) for x in ids})
+    if keys:db.execute('SELECT pg_advisory_xact_lock(k) FROM unnest(%s::bigint[]) AS locks(k) ORDER BY k',(keys,)).fetchall()
+
+
 def insert(db,receipts,protocol=2):
     """Insert under sorted attempt locks, preserving global v2 collision rules.
 
@@ -105,8 +112,7 @@ def insert(db,receipts,protocol=2):
     records=list(receipts)
     for r in records:
         if len(r.identity_hash)!=32 or not 0<=r.flags<=KNOWN_FLAGS:raise ValueError('Invalid compact receipt')
-    keys=sorted({int.from_bytes(hashlib.sha256(r.attempt_id.bytes).digest()[:8],'big',signed=True) for r in records})
-    for key in keys:db.execute('SELECT pg_advisory_xact_lock(%s)',(key,))
+    lock_attempts(db,[r.attempt_id for r in records])
     existing=find(db,[r.attempt_id for r in records],2)
     fresh=[]
     for record in sorted(records,key=lambda r:(r.attempt_id,r.run_id)):
@@ -135,7 +141,11 @@ def filter_replays(db,owner,prepared,protocol=2,run_id=None):
         prior=cached.get(str(UUID(attempt)),[])
         run=UUID(str(run_id)) if run_id is not None else runs.get(task)
         if protocol==3:
-            if run is None:raise ValueError('Unknown task run for scoped replay')
+            if run is None:
+                digest_match=fingerprint(task,owner,generation,outcome,digest)
+                matches=[r for r in prior if r.identity_hash==digest_match]
+                if len(matches)!=1:raise ValueError('Unknown task run for scoped replay')
+                run=matches[0].run_id
             prior=[r for r in prior if r.run_id==run]
         if prior:
             expected=Receipt(run or prior[0].run_id,UUID(attempt),fingerprint(task,owner,generation,outcome,digest),0)

@@ -98,9 +98,9 @@ def selection(db,datasets,slugs):
 
 def record(db,owner):
     """Uses the shared accepted-receipt fence, before leased tasks transition."""
-    accepted='''FROM get_incoming i JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id
+    accepted='''FROM get_incoming i JOIN get_accepted_receipts a ON a.attempt_id=i.attempt_id
         JOIN get_tasks t ON t.id=i.id JOIN get_runs run ON run.id=t.run_id JOIN get_domains d ON d.id=t.domain_id
-        WHERE a.authoritative AND t.state='leased' AND t.owner=%s AND t.generation=i.generation'''
+        WHERE a.authoritative AND a.fresh AND t.state='leased' AND t.owner=%s AND t.generation=i.generation'''
     rows=db.execute('''SELECT DISTINCT i.payload->>'final_url' '''+accepted+'''
         AND i.outcome='http_response' AND i.payload->'cms'->>'name'='wordpress'
         AND i.payload->'cms'->>'verdict'='verified' ''',(owner,)).fetchall()

@@ -105,7 +105,7 @@ def submit(db,owner,ident,generation,results,deferred=False,protocol=2):
         if block[4]!=owner or block[5]!=generation or not block[6] or block[7]!='leased' or block[8] not in ('running','paused'):
             return {'persisted':[],'discarded':[r['attempt_id'] for r in results],'retry':[]}
         run,dataset,after,through=block[:4]
-        if deferred or db.execute('SELECT 1 FROM (SELECT attempt_id FROM get_pipeline_receipts WHERE run_id=%s UNION ALL SELECT attempt_id FROM get_receipt_ledger WHERE run_id=%s AND (flags & 4)=4) a WHERE attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,run,[r['attempt_id'] for r in results])).fetchone():
+        if deferred or db.execute('SELECT 1 FROM (SELECT attempt_id FROM get_pipeline_receipts WHERE run_id=%s AND origin_pipeline UNION ALL SELECT attempt_id FROM get_receipt_ledger WHERE run_id=%s AND (flags & 4)=4) a WHERE attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,run,[r['attempt_id'] for r in results])).fetchone():
             return pipeline.admit_block(db,owner,ident,run,dataset,after,through,generation,results,protocol)
         if any(type(r.get('attempt',1)) is not int or not 1<=r.get('attempt',1)<=3 for r in results):raise ValueError('Invalid attempt')
         db.execute('CREATE TEMP TABLE IF NOT EXISTS block_incoming(member bigint PRIMARY KEY,attempt integer,attempt_id uuid,taskid bigint,domainid bigint) ON COMMIT DELETE ROWS')
@@ -138,7 +138,7 @@ def submit(db,owner,ident,generation,results,deferred=False,protocol=2):
         if not results:return {'persisted':[],'discarded':discarded,'retry':[]}
         bad=next((r for r in rows if not r[5] and not ((r[2]=='leased' and r[3]==r[4] and r[7]==owner and r[8]==generation*4+r[4]) or (r[2]=='ready' and r[4]==r[3]+1 and r[6]))),None)
         if bad:raise ValueError('Attempt sequence mismatch: member='+str(bad[0])+' state='+bad[2]+' previous='+str(bad[3])+' incoming='+str(bad[4]))
-        if not deferred and db.execute('SELECT 1 FROM (SELECT attempt_id FROM get_pipeline_receipts WHERE run_id=%s UNION ALL SELECT attempt_id FROM get_receipt_ledger WHERE run_id=%s AND (flags & 4)=4) a WHERE attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,run,[r['attempt_id'] for r in results])).fetchone():deferred=True
+        if not deferred and db.execute('SELECT 1 FROM (SELECT attempt_id FROM get_pipeline_receipts WHERE run_id=%s AND origin_pipeline UNION ALL SELECT attempt_id FROM get_receipt_ledger WHERE run_id=%s AND (flags & 4)=4) a WHERE attempt_id=ANY(%s::uuid[]) LIMIT 1',(run,run,[r['attempt_id'] for r in results])).fetchone():deferred=True
         db.execute('''UPDATE get_tasks t SET state='leased',owner=%s,generation=%s*4+i.attempt,
             attempts=i.attempt,expires_at=now()+interval '120 seconds'
             FROM block_incoming i WHERE t.id=i.taskid AND t.state='ready'
@@ -149,7 +149,7 @@ def submit(db,owner,ident,generation,results,deferred=False,protocol=2):
         incoming={int(r['task_id']):r for r in results}
         terminals=sum(1 for row in rows if not row[5] and row[2] not in ('done','failed','cancelled') and (incoming[row[0]]['outcome'] not in ('dns_temporary','timeout','transport','rate_limited') or row[4]>=3))
         mapped=[dict(r,task_id=mapping[int(r['task_id'])],generation=generation*4+r.get('attempt',1)) for r in results]
-        persisted=pipeline.admit(db,owner,mapped,protocol) if deferred else store.submit(db,owner,mapped)
+        persisted=pipeline.admit(db,owner,mapped,protocol) if deferred else store.submit(db,owner,mapped,protocol,run)
         db.execute('UPDATE get_blocks SET completed_count=completed_count+%s WHERE id=%s',(terminals,ident))
         retry=db.execute('''SELECT i.member,t.attempts+1,extract(epoch from t.due_at),d.host
             FROM block_incoming i JOIN get_tasks t ON t.id=i.taskid JOIN get_domains d ON d.id=t.domain_id

@@ -22,10 +22,13 @@ class FakeBackend:
  def workers_ok(self):return 'workers' in self.done
  def bootstrap(self):return self.action('cnc')
  def reconcile_workers(self):return self.action('artifacts')
+ def storage_ok(self):return 'storage' in self.done
+ def activate_storage(self):return self.action('storage')
  def handoff(self):return self.action('handoff')
  def map_controller(self):return self.action('map')
  def map_workers(self):return self.action('workers')
  def durable_inputs(self):return self.action('inputs')
+ def inputs_ok(self):return 'inputs' in self.done
  def drive(self):self.calls.append('drive');return {'authorized':self.authorized,'requires_google_consent':not self.authorized}
 
 class UnifiedTests(unittest.TestCase):
@@ -37,7 +40,7 @@ class UnifiedTests(unittest.TestCase):
  def run_deploy(self,backend):return u.execute(self.manager,self.cfg,Mock(),backend)
  def test_full_fresh_order_and_ready(self):
   backend=FakeBackend();report=self.run_deploy(backend)
-  self.assertEqual(backend.calls,['preflight','cnc','handoff','artifacts','map','workers','inputs','drive'])
+  self.assertEqual(backend.calls,['preflight','cnc','handoff','artifacts','map','workers','storage','inputs','drive'])
   self.assertEqual(report['status'],'ready');self.assertEqual(report['workers'],8)
   self.assertEqual((self.root/'fleet/unified-deployment.json').stat().st_mode&0o777,0o600)
  def test_401_stops_before_journal_packaging_or_bootstrap(self):
@@ -125,3 +128,14 @@ class FleetSelectionTests(unittest.TestCase):
     self.assertEqual(u.state_directory({'cnc_repo':str(home),'ssh_config':str(home/'ssh'),'controller':'selected'}),current.resolve())
 
 if __name__=='__main__':unittest.main()
+
+class BootstrapSafetyTests(unittest.TestCase):
+ def test_unreachable_installed_fleet_never_calls_initial_installer(self):
+  with tempfile.TemporaryDirectory() as directory:
+   state=Path(directory);(state/'ssh_config').touch()
+   nodes={'controller':{'name':'controller'},**{'worker-'+str(i):{'name':'worker-'+str(i)} for i in range(1,9)}}
+   (state/'state.json').write_text(json.dumps({'nodes':nodes}))
+   manager=SimpleNamespace(remote=Mock(side_effect=OSError('unreachable')))
+   backend=u.Backend(manager,{'cnc_repo':directory},state,Mock());backend.setup=Mock()
+   with self.assertRaisesRegex(u.DeployError,'initial installer was not invoked'):backend.bootstrap()
+   backend.setup.assert_not_called()

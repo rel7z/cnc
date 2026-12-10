@@ -41,8 +41,13 @@ def main():
     logging.basicConfig(level=logging.INFO);health=Health('cleanup');batches={name:1000 for name in ['cold','payload','compact','inbox','receipts']}
     with psycopg.connect(os.environ['GET_DATABASE_URL'],autocommit=True,connect_timeout=5) as db:
         configure(db);db.execute("SET statement_timeout='5s'");db.execute("SET lock_timeout='1s'")
-        directory=Path('/var/lib/internet-map/cold-archive');cooldowns={}
+        directory=Path('/var/lib/internet-map/cold-archive');cooldowns={};next_journal=0
         while True:
+            if time.monotonic()>=next_journal:
+                from . import journal
+                if db.execute('SELECT enabled FROM get_journal_config WHERE id=1').fetchone()[0]:
+                    journal.ensure_windows(db);journal.reclaim(db)
+                next_journal=time.monotonic()+30
             count=cycle(db,directory,health,batches,cooldowns)
             time.sleep(.02 if count else 1)
 

@@ -59,7 +59,7 @@ class LedgerTests(unittest.TestCase):
   self.assertEqual(ledger.find(self.db,[other.attempt_id],3,self.other)[str(other.attempt_id)],[other])
  def test_transaction_required_and_reader_floor(self):
   with self.assertRaisesRegex(RuntimeError,'transaction'):ledger.insert(self.db,[self.receipt])
-  self.db.execute('UPDATE get_receipt_control SET minimum_reader=2')
+  self.db.execute('UPDATE get_receipt_control SET minimum_reader=%s',(ledger.READER_VERSION+1,))
   with self.assertRaisesRegex(RuntimeError,'newer reader'):ledger.reader_guard(self.db)
  def test_mixed_replay_and_new_is_atomic(self):
   self.insert();fresh=replace(self.receipt,attempt_id=uuid4())

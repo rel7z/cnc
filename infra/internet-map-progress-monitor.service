@@ -1,0 +1,24 @@
+[Unit]
+Description=Internet Map progress watchdog with bounded component recovery
+After=postgresql@16-main.service internet-map-ingest.service
+StartLimitIntervalSec=0
+[Service]
+Type=exec
+User=root
+WorkingDirectory=/opt/internet-map
+EnvironmentFile=/etc/internet-map/control.env
+ExecStart=/opt/internet-map/venv/bin/python -m get_control.progress_watchdog
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+CPUQuota=25%
+Nice=15
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/internet-map /var/lib/internet-map-recovery
+StateDirectory=internet-map-recovery
+StateDirectoryMode=0700
+UMask=0077
+[Install]
+WantedBy=multi-user.target

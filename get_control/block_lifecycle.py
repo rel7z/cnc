@@ -34,12 +34,12 @@ def seal(db,block_id,limit=1000):
     scan=db.execute('SELECT stage,event_cursor,member_cursor,event_count,member_count,checkpoint_hash,archive_receipts FROM get_block_proof_scan WHERE block_id=%s FOR UPDATE',(block_id,)).fetchone()
     stage,event_cursor,member_cursor,event_count,member_count,digest,archives=scan
     if stage=='events':
-        events=db.execute("""SELECT e.id,e.task_id,e.attempt_id,e.state,e.payload IS NULL,
+        events=db.execute("""SELECT e.id,e.task_id,e.attempt_id,e.state,(e.payload IS NULL OR e.storage='hot'),
             a.state,a.id,a.receipt,
             EXISTS(SELECT 1 FROM get_pipeline_receipts r WHERE r.run_id=e.run_id AND r.attempt_id=e.attempt_id
                 AND r.task_id=e.task_id AND r.domain_id=e.domain_id AND r.owner=e.owner AND r.generation=e.generation AND r.outcome=e.outcome)
             OR EXISTS(SELECT 1 FROM get_receipt_ledger r WHERE r.run_id=e.run_id AND r.attempt_id=e.attempt_id)
-            FROM get_pipeline_inbox e LEFT JOIN get_pipeline_archives a ON a.id=e.archive_id
+            FROM get_journal_rows e LEFT JOIN get_pipeline_archives a ON a.id=e.archive_id
             WHERE e.block_id=%s AND e.id>%s ORDER BY e.id LIMIT %s""",(block_id,event_cursor,limit)).fetchall()
         if any(e[3]!='projected' or not e[4] or e[5]!='verified' or not e[7] or not e[8] for e in events):
             db.execute('UPDATE get_block_proof_scan SET blocked=true WHERE block_id=%s',(block_id,));return False

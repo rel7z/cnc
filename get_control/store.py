@@ -21,12 +21,21 @@ def create_run(db,name,datasets,worker_ids=None,ranges=None,follow_import=False,
             if len(workers)!=len(worker_ids):raise ValueError('Unknown or revoked worker')
         ready=db.execute("SELECT id FROM get_datasets WHERE id=ANY(%s::uuid[]) AND (state='ready' OR (%s AND state='importing' AND source_config->>'pre_normalized'='true' AND source_config ? 'raw_receipt')) FOR SHARE",(ids,follow_import)).fetchall()
         if len(ready)!=len(ids):raise ValueError('All datasets must be ready')
+        from .capacity import check
+        estimates={str(row[0]):row[1] for row in db.execute('SELECT id,unique_domains FROM get_datasets WHERE id=ANY(%s::uuid[])',(ids,)).fetchall()}
+        for dataset,bounds in ranges.items():
+            after=int(bounds['after']);through=int(bounds['through'])
+            small=db.execute('SELECT count(*) FROM (SELECT 1 FROM get_dataset_domains WHERE dataset_id=%s AND id>%s AND id<=%s LIMIT 1001) m',(dataset,after,through)).fetchone()[0]
+            estimates[str(dataset)]=small if small<=1000 else min(estimates[str(dataset)],max(0,through-after))
+        check(db,sum(estimates.values()))
         selected=None
         if plugin_slugs is not None:
             if ranges or follow_import:raise ValueError('Plugin searches scan the complete all-time snapshot')
             selected=plugin_search.selection(db,ids,plugin_slugs)
             if not db.execute('SELECT unique_domains FROM get_datasets WHERE id=%s',(plugin_search.DATASET,)).fetchone()[0]:raise ValueError('WordPress all-time dataset is empty')
         ident=uuid4()
+        from .receipt_ledger import ensure_partition
+        ensure_partition(db,ident)
         db.execute("INSERT INTO get_runs(id,name,state) VALUES (%s,%s,'running')",(ident,name.strip()))
         if selected is not None:
             total=db.execute('SELECT unique_domains FROM get_datasets WHERE id=%s',(plugin_search.DATASET,)).fetchone()[0]
@@ -180,12 +189,12 @@ def prepare_results(results):
     return prepared
 
 
-def submit(db,owner,results):
+def submit(db,owner,results,protocol=2,run_id=None):
     prepared=prepare_results(results)
     acknowledged=[r[2] for r in prepared]
     with db.transaction():
         from .receipt_ledger import filter_replays
-        prepared=filter_replays(db,owner,prepared)
+        prepared=filter_replays(db,owner,prepared,protocol,run_id)
         if not prepared:return acknowledged
         db.execute('CREATE TEMP TABLE IF NOT EXISTS get_incoming(id bigint,generation bigint,attempt_id uuid,outcome text,payload jsonb,payload_sha256 text) ON COMMIT DELETE ROWS')
         with db.cursor() as c:
@@ -195,24 +204,16 @@ def submit(db,owner,results):
         # Autovacuum does not analyze session-local staging tables. Metadata
         # width otherwise makes a 1,024-result batch look several times larger.
         db.execute('ANALYZE get_incoming')
-        if db.execute('SELECT count(*) FROM get_incoming i JOIN get_tasks t ON t.id=i.id').fetchone()[0]!=len(prepared):raise ValueError('Unknown task')
-        # All result transactions lock tasks in the same order.
-        db.execute('SELECT t.id FROM get_tasks t JOIN get_incoming i ON i.id=t.id ORDER BY t.id FOR UPDATE OF t').fetchall()
-        collision=db.execute('''SELECT 1 FROM get_incoming i JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id
-            WHERE a.task_id!=i.id OR a.generation!=i.generation OR a.owner!=%s OR a.outcome!=i.outcome OR a.payload_sha256!=i.payload_sha256 LIMIT 1''',(owner,)).fetchone()
-        if collision:raise ValueError('Attempt identity reused')
-        db.execute('''INSERT INTO get_attempt_receipts(attempt_id,task_id,owner,generation,authoritative,outcome,payload_sha256)
-            SELECT i.attempt_id,i.id,%s,i.generation,
-            t.state='leased' AND t.owner=%s AND t.generation=i.generation AND t.expires_at>now(),i.outcome,i.payload_sha256
-            FROM get_incoming i JOIN get_tasks t ON t.id=i.id ON CONFLICT DO NOTHING''',(owner,owner))
+        from .receipt_admission import stage_tasks
+        stage_tasks(db,owner,prepared,protocol)
         db.execute('''INSERT INTO get_results(task_id,attempt_id,generation,outcome,status_code,final_url,connected_ip,
             headers,redirects,timings,bytes_read,body_truncated,http_fallback,tls_failure,observed_at,cms,plugin_scan)
-            SELECT i.id,i.attempt_id,i.generation,i.outcome,(i.payload->>'status_code')::int,i.payload->>'final_url',
+            SELECT i.id,a.result_attempt_id,i.generation,i.outcome,(i.payload->>'status_code')::int,i.payload->>'final_url',
             i.payload->>'connected_ip',coalesce(i.payload->'headers','{}'::jsonb),coalesce(i.payload->'redirects','[]'::jsonb),
             coalesce(i.payload->'timings','{}'::jsonb),coalesce((i.payload->>'bytes_read')::bigint,0),
             coalesce((i.payload->>'body_truncated')::boolean,false),coalesce((i.payload->>'http_fallback')::boolean,false),
             left(i.payload->>'tls_failure',1024),(i.payload->>'observed_at')::timestamptz,coalesce(i.payload->'cms','{}'::jsonb),i.payload->'plugin_scan'
-            FROM (SELECT DISTINCT ON(id) * FROM get_incoming ORDER BY id,generation DESC) i JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id WHERE a.authoritative
+            FROM (SELECT DISTINCT ON(id) * FROM get_incoming ORDER BY id,generation DESC) i JOIN get_accepted_receipts a ON a.attempt_id=i.attempt_id WHERE a.authoritative AND a.fresh
             ON CONFLICT(task_id) DO UPDATE SET attempt_id=excluded.attempt_id,generation=excluded.generation,
             outcome=excluded.outcome,status_code=excluded.status_code,final_url=excluded.final_url,connected_ip=excluded.connected_ip,
             headers=excluded.headers,redirects=excluded.redirects,timings=excluded.timings,bytes_read=excluded.bytes_read,
@@ -220,8 +221,8 @@ def submit(db,owner,results):
             cms=excluded.cms,plugin_scan=excluded.plugin_scan,observed_at=excluded.observed_at,received_at=now() WHERE get_results.generation<excluded.generation''')
         db.execute("""INSERT INTO get_wordpress_origins(origin)
             SELECT DISTINCT lower(substring(i.payload->>'final_url' from '^https?://[^/?#]+'))||'/' AS origin
-            FROM get_incoming i JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id JOIN get_tasks t ON t.id=i.id
-            WHERE a.authoritative AND t.state='leased' AND t.owner=%s AND t.generation=i.generation
+            FROM get_incoming i JOIN get_accepted_receipts a ON a.attempt_id=i.attempt_id JOIN get_tasks t ON t.id=i.id
+            WHERE a.authoritative AND a.fresh AND t.state='leased' AND t.owner=%s AND t.generation=i.generation
                 AND i.outcome='http_response' AND i.payload->'cms'->>'verdict'='verified'
                 AND i.payload->>'final_url'~'^https?://'
             ORDER BY origin ON CONFLICT DO NOTHING""",(owner,))
@@ -233,8 +234,8 @@ def submit(db,owner,results):
             state=CASE WHEN i.outcome IN ('dns_temporary','timeout','transport','rate_limited')
                 THEN CASE WHEN NOT EXISTS(SELECT 1 FROM get_runs r WHERE r.id=t.run_id AND r.state IN ('running','paused')) THEN 'cancelled' WHEN t.attempts<3 THEN 'ready' ELSE 'failed' END ELSE 'done' END,
             due_at=now()+(least(1800,10*power(2,least(t.attempts,7))) * interval '1 second'),owner=NULL,expires_at=NULL
-            FROM get_incoming i JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id
-            WHERE t.id=i.id AND a.authoritative AND t.state='leased' AND t.owner=%s AND t.generation=i.generation
+            FROM get_incoming i JOIN get_accepted_receipts a ON a.attempt_id=i.attempt_id
+            WHERE t.id=i.id AND a.authoritative AND a.fresh AND t.state='leased' AND t.owner=%s AND t.generation=i.generation
             RETURNING t.id,t.run_id,t.generation,t.state
         ), totals AS MATERIALIZED (
             SELECT u.run_id,count(*) FILTER(WHERE u.state IN ('done','failed')) AS terminals,

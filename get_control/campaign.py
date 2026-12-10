@@ -4,7 +4,6 @@ One DB advisory-lock leader supplies bounded CC runs and one serialized crt.sh
 expansion thread. Campaign-owned run creation and source cursors commit together.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import itertools
@@ -85,12 +84,32 @@ def configure(db,worker,target=10000000,canary=1000,batch=50000,allow_worker_cha
                     db.execute("UPDATE get_runs SET policy=policy||%s::jsonb WHERE state IN ('running','paused') AND id IN (SELECT run_id FROM get_wp_campaign_batches UNION SELECT run_id FROM get_wp_campaign_corpora)",(json.dumps({'worker_ids':[worker]}),))
                 logging.info('Campaign worker selector changed %s -> %s; source cursors and completed runs preserved',old[0],worker)
         db.execute('INSERT INTO get_wp_campaign(id,target,worker,canary_size,batch_size) VALUES (1,%s,%s,%s,%s) ON CONFLICT DO NOTHING',(target,worker,canary,batch))
-        db.execute('UPDATE get_wp_campaign SET collected_hosts=(SELECT count(*) FROM get_wp_campaign_claims),collected_initialized=true WHERE id=1 AND NOT collected_initialized')
         if collect_before_scan is not None:
             db.execute('UPDATE get_wp_campaign SET collect_before_scan=%s WHERE id=1',(collect_before_scan,))
         if not collection_ready(db):
             db.execute("UPDATE get_runs SET state='paused',policy=policy||'{\"campaign_staged_pause\":true}'::jsonb WHERE state='running' AND id IN (SELECT run_id FROM get_wp_campaign_batches UNION SELECT run_id FROM get_wp_campaign_corpora)")
         db.execute("INSERT INTO get_wp_campaign_sources(url,kind) VALUES (%s,'vertices') ON CONFLICT DO NOTHING",(SOURCE,))
+    initialize_claim_count(db)
+
+
+def initialize_claim_count(db):
+    if db.execute('SELECT collected_initialized FROM get_wp_campaign WHERE id=1').fetchone()[0]:return
+    key='internet-map-initialize-claims'
+    db.execute('SELECT pg_advisory_lock(hashtext(%s))',(key,))
+    total=0;after=0
+    try:
+        before=db.execute('SELECT collected_hosts FROM get_wp_campaign WHERE id=1').fetchone()[0]
+        while True:
+            maximum,count=db.execute('SELECT max(domain_id),count(*) FROM (SELECT domain_id FROM get_wp_campaign_claims WHERE domain_id>%s ORDER BY domain_id LIMIT 10000) s',(after,)).fetchone()
+            if not count:break
+            total+=count;after=maximum
+            db.execute("INSERT INTO get_storage_progress(name,cursor,detail) VALUES('claims_initialization',%s,jsonb_build_object('counted',%s::bigint)) ON CONFLICT(name) DO UPDATE SET cursor=excluded.cursor,detail=excluded.detail,updated_at=now()",(after,total))
+    finally:db.execute('SELECT pg_advisory_unlock(hashtext(%s))',(key,))
+    # Writers use the shared advisory gate before inserting claims. After the
+    # scan unlocks, account for any commits that reached the campaign row first.
+    with db.transaction():
+        current,initialized=db.execute('SELECT collected_hosts,collected_initialized FROM get_wp_campaign WHERE id=1 FOR UPDATE').fetchone()
+        if not initialized:db.execute('UPDATE get_wp_campaign SET collected_hosts=%s,collected_initialized=true WHERE id=1',(total+current-before,))
 
 
 def collection_ready(db):
@@ -225,6 +244,7 @@ PRUNE_CLAIMS_SQL='''WITH owned AS MATERIALIZED (
 
 def claim_members(db,dataset):
     with db.transaction():
+        db.execute("SELECT pg_advisory_xact_lock_shared(hashtext('internet-map-initialize-claims'))")
         # At most100k candidates per batch; bounded hash memory avoids a
         # disk-materialized NOT IN subplan under a low server work_mem default.
         db.execute("SET LOCAL work_mem='32MB'")
@@ -259,7 +279,7 @@ def add_batch(db,source,after,values,consumed,eof=False):
 
 
 class Reader:
-    def __init__(self,root):self.root=Path(root);self.current=None;self.iterator=None;self.position=0;self.handle=None
+    def __init__(self,root,progress=None):self.root=Path(root);self.current=None;self.iterator=None;self.position=0;self.handle=None;self.progress=progress or (lambda amount=1:None)
     def close(self):
         if self.handle:self.handle.close()
         self.current=None;self.iterator=None;self.position=0;self.handle=None
@@ -276,7 +296,7 @@ class Reader:
             while block:=response.read(1024*1024):
                 size+=len(block)
                 if size>4*1024**3:raise ValueError('Source exceeds 4 GiB cache budget')
-                sha.update(block);out.write(block)
+                sha.update(block);out.write(block);self.progress(len(block))
             out.flush();os.fsync(out.fileno())
         os.replace(temp,path)
         meta=path.with_suffix(path.suffix+'.json');meta.write_text(json.dumps({'source_url':url,'bytes':size,'sha256':sha.hexdigest()}))
@@ -286,7 +306,8 @@ class Reader:
             self.close();path=self.download(url)
             if kind=='vertices':
                 self.iterator=ingest.records(path,'commoncrawl_vertices',None)
-                for _ in itertools.islice(self.iterator,cursor):pass
+                for n,_ in enumerate(itertools.islice(self.iterator,cursor)):
+                    if n%10000==0:self.progress(10000)
             else:
                 import duckdb
                 self.handle=duckdb.connect(config={'memory_limit':'256MB','threads':'1'})
@@ -296,7 +317,7 @@ class Reader:
                         for row in chunk:yield row[0]
                 self.iterator=rows()
             self.current=url;self.position=cursor
-        values=list(itertools.islice(self.iterator,count));self.position+=len(values)
+        values=list(itertools.islice(self.iterator,count));self.position+=len(values);self.progress(len(values))
         return values,len(values)<count
 
 
@@ -346,6 +367,8 @@ def cc_tick(db,reader):
         if eof and kind!='dataset':
             reader.close();reader.path(url).unlink(missing_ok=True)
     except Exception as error:
+        from .capacity import CapacityHeld,hold
+        if isinstance(error,CapacityHeld):hold(db,error);return
         if infrastructure_error(error):raise
         reader.close()
         db.execute("UPDATE get_wp_campaign_sources SET error=%s,retry_at=now()+interval '5 minutes' WHERE id=%s",(type(error).__name__+': '+str(error)[:200],ident))
@@ -389,6 +412,8 @@ def ct_tick(db,root,client=None):
                 merge_corpus(db,batch_id,active)
             db.execute('UPDATE get_wp_campaign_ct SET cursor=%s,exhausted=%s,active_dataset=NULL WHERE dataset_id=%s',(row[0],not row[1],dataset))
     except Exception as error:
+        from .capacity import CapacityHeld,hold
+        if isinstance(error,CapacityHeld):hold(db,error);return
         if infrastructure_error(error):raise
         db.execute("UPDATE get_wp_campaign_batches SET error=%s,retry_at=now()+interval '5 minutes' WHERE dataset_id=%s",(type(error).__name__+': '+str(error)[:200],active))
         if isinstance(error,ValueError):
@@ -403,6 +428,7 @@ def ct_tick(db,root,client=None):
 def main():
     import psycopg
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--worker',default='get-internet-map-local')
+    parser.add_argument('--resume-settings',action='store_true',help='Use saved campaign settings on service restart')
     parser.add_argument('--allow-worker-change',action='store_true',help='Explicitly migrate only the worker selector/pending run affinity; preserve all progress')
     parser.add_argument('--collect-before-scan',type=int,default=None,help='Collect this many globally unique candidate hosts before releasing GET runs; explicit value updates only this gate')
     parser.add_argument('--min-workers',type=int,default=1,help='Minimum fresh block workers required at all-pool startup')
@@ -415,6 +441,9 @@ def main():
     with psycopg.connect(dsn,autocommit=True,connect_timeout=5) as db:
         configure_session(db)
         if not db.execute("SELECT pg_try_advisory_lock(hashtext('internet-map-wp-campaign'))").fetchone()[0]:raise RuntimeError('Campaign leader already running')
+        if args.resume_settings:
+            saved=db.execute('SELECT worker,target,canary_size,batch_size FROM get_wp_campaign WHERE id=1').fetchone()
+            if saved:args.worker,args.target,args.canary_size,args.batch_size=saved
         configure(db,args.worker,args.target,args.canary_size,args.batch_size,args.allow_worker_change,args.collect_before_scan)
         if args.worker=='all':
             active=db.execute("SELECT count(*) FROM get_workers WHERE NOT revoked AND heartbeat_at>now()-interval '30 seconds' AND resources->>'protocol'='dataset_blocks_v1'").fetchone()[0]
@@ -426,34 +455,29 @@ def main():
             dataset=str(UUID(dataset))
             if not db.execute('SELECT 1 FROM get_datasets WHERE id=%s',(dataset,)).fetchone():raise ValueError('Unknown adopted dataset')
             db.execute("INSERT INTO get_wp_campaign_sources(url,kind) VALUES (%s,'dataset') ON CONFLICT DO NOTHING",('dataset:'+dataset,))
-        reader=Reader(args.root/'sources');ct=None
-        def ct_work():
-            with psycopg.connect(dsn,autocommit=True,connect_timeout=5) as connection:
-                configure_session(connection)
-                ct_tick(connection,args.root,collection.RemoteCTClient(connection) if collection.enabled(connection) else None)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            try:
-                while True:
-                    if target_gate(db):return
-                    free=shutil.disk_usage(args.root).free
-                    if free<args.min_free_gib*1024**3:
-                        db.execute("UPDATE get_wp_campaign SET state='paused_disk',error='Low free disk; source scheduling paused',updated_at=now() WHERE id=1")
-                    else:
-                        db.execute("UPDATE get_wp_campaign SET state='running',error=NULL WHERE id=1 AND state='paused_disk'")
-                        if collection.enabled(db):collection.enqueue(db)
-                        release_staged(db,args.min_workers)
-                        cc_tick(db,reader)
-                        if ct is None or ct.done():
-                            if ct:
-                                try:ct.result()
-                                except Exception as error:
-                                    if infrastructure_error(error):raise
-                                    logging.exception('CT scheduler will retry')
-                            ct=executor.submit(ct_work)
-                    health.report()
-                    if args.once:return
-                    time.sleep(1)
-            finally:reader.close()
+        from .source_lane import Lane
+        lanes=[Lane(kind,dsn,args.root) for kind in ('cc','ct')]
+        try:
+            while True:
+                if target_gate(db):return
+                free=shutil.disk_usage(args.root).free
+                if free<args.min_free_gib*1024**3:
+                    db.execute("UPDATE get_wp_campaign SET state='paused_disk',error='Low free disk; source scheduling paused',updated_at=now() WHERE id=1")
+                else:
+                    db.execute("UPDATE get_wp_campaign SET state='running',error=NULL WHERE id=1 AND state='paused_disk'")
+                    if collection.enabled(db):collection.enqueue(db)
+                    from .capacity import release_wait,CapacityHeld,hold
+                    release_wait(db,args.root)
+                    try:release_staged(db,args.min_workers)
+                    except CapacityHeld as error:hold(db,error)
+                    statuses={lane.kind:lane.tick() for lane in lanes}
+                    health.report(progress=statuses)
+                health.report()
+                if args.once:return
+                time.sleep(1)
+        finally:
+            for lane in lanes:lane.close()
+
 
 
 if __name__=='__main__':main()

@@ -55,7 +55,7 @@ class PipelineTests(unittest.TestCase):
   with patch('get_control.projection.materialize',side_effect=ValueError('poison')):
    for _ in range(8):projection.step(self.db,0,1)
   self.assertEqual(self.db.execute("SELECT count(*) FROM get_pipeline_inbox WHERE state='projected'").fetchone()[0],0)
-  self.assertGreater(self.db.execute("SELECT count(*) FROM get_pipeline_inbox WHERE state='quarantined'").fetchone()[0],0)
+  self.assertGreater(self.db.execute("SELECT count(*) FROM get_journal_quarantine WHERE state='quarantined'").fetchone()[0],0)
  def test_projection_lock_does_not_block_lease_heartbeat(self):
   import psycopg,time
   b,_,_=self.accept()

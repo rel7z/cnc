@@ -57,3 +57,29 @@ Secrets remain in private local/server files and never enter release archives,
 Git or the unified journal. No private processor tool is packaged or activated.
 Data recovery still requires a valid existing backup; provisioning cannot recover
 an inaccessible database without one.
+
+## Reliability update: reader v2
+
+Existing CNC is now classified as absent, degraded or healthy before bootstrap.
+An unreachable endpoint or offline worker never proves absence. Degraded
+installations get service starts only; unresolved degradation fails without
+reinstalling the controller. Both local and remote deploy locks fence concurrent
+operators. Server installations reuse success only when the current installed
+release receipt matches, and recheck it after systemd completion.
+
+The component updater never extracts over an active Python release. It retains
+unchanged Go artifacts and the UI PID, handles transitional systemd states, and
+restores links, units and changed binaries on failure. Persistent reader guards
+continue to enforce the database floor even after restoring old unit files.
+
+After fresh worker verification, `compact_storage` separately verifies all live
+readers and activates compact storage/capacity admission. A failed cutover is
+checkpointed and retried without repeating CNC bootstrap or resetting runs.
+See [receipt lifecycle](receipt-lifecycle-migration.md) for the canary prerequisite
+and the compatible-rollback boundary. Worker retained input verification now
+checks the actual `/root` file bytes again on resumed deployments.
+
+CI is isolated to disposable Ubuntu runners and local synthetic fixtures. This
+source release does not deploy to the locked provider account or restore an
+expired Google session by itself. Actual provider access and Google consent
+remain requirements before a production deployment can be reported ready.

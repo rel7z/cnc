@@ -19,8 +19,11 @@ def private_json(path,value):
     fd,temp=tempfile.mkstemp(prefix='.unified-',dir=path.parent)
     try:
         os.fchmod(fd,0o600)
-        with os.fdopen(fd,'w') as output:json.dump(value,output,indent=2)
+        with os.fdopen(fd,'w') as output:json.dump(value,output,indent=2);output.flush();os.fsync(output.fileno())
         os.replace(temp,path)
+        directory=os.open(path.parent,os.O_RDONLY)
+        try:os.fsync(directory)
+        finally:os.close(directory)
     finally:Path(temp).unlink(missing_ok=True)
 
 
@@ -146,18 +149,33 @@ class Backend:
             return result.get('ready') is True
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,self.manager.ManagerError):return False
     def bootstrap(self):
-        # Existing healthy CNC is adopted, never reinstalled by the fresh-host
-        # installer. An interrupted initial install resumes its pinned release.
-        if not self.cnc_ok():self.setup().execute()
+        nodes=self.inventory()
+        if len(nodes)<9 or not (self.state/'ssh_config').is_file():
+            self.setup().execute();self.use_inventory();return {'workers':8,'controller':self.cfg['controller']}
+        self.use_inventory()
+        try:inspection=json.loads(self.manager.remote(self.cfg,CNC_STATUS,{'workers':self.cfg['workers']},timeout=20))
+        except Exception as error:raise DeployError('Controller inspection failed ('+type(error).__name__+'); initial installer was not invoked') from None
+        if inspection.get('state')=='absent':self.setup().execute()
+        elif inspection.get('state')!='healthy':
+            # Starting a stopped service preserves its durable queue. Never
+            # replace an existing installation because one endpoint timed out.
+            controller=dict(self.cfg)
+            self.manager.remote(controller,START_EXISTING,{'units':['cnc-server','cnc-ui']})
+            for name in self.cfg['workers']:
+                self.manager.remote(dict(self.cfg,controller=name),START_EXISTING,{'units':['cnc-worker']})
+            deadline=time.monotonic()+60
+            while not self.cnc_ok():
+                if time.monotonic()>=deadline:raise DeployError('Installed CNC remains degraded; preserved files/jobs, bootstrap refused')
+                time.sleep(2)
         self.use_inventory();return {'workers':8,'controller':self.cfg['controller']}
     def artifact_hashes(self):
         self.use_inventory()
         expected=self.manager.remote(self.cfg,"import hashlib,json;from pathlib import Path;print(json.dumps({'sha':hashlib.sha256(Path('/opt/cnc/cnc-worker-linux').read_bytes()).hexdigest()}))")
         expected=json.loads(expected)['sha'];actual={}
         code="import hashlib,json,subprocess;from pathlib import Path;p=subprocess.check_output(['systemctl','show','cnc-worker','-p','MainPID','--value'],text=True).strip();c=json.loads(Path('/opt/cnc/config.json').read_text());print(json.dumps({'workspace':c.get('spread_workspace_root'),'sha':hashlib.sha256((Path('/proc')/p/'exe').read_bytes()).hexdigest()}))"
-        for name in self.cfg['workers']:
-            worker=dict(self.cfg,controller=name)
-            actual[name]=json.loads(self.manager.remote(worker,code,timeout=20))
+        from concurrent.futures import ThreadPoolExecutor
+        def inspect(name):return name,json.loads(self.manager.remote(dict(self.cfg,controller=name),code,timeout=20))
+        with ThreadPoolExecutor(max_workers=4) as pool:actual.update(pool.map(inspect,self.cfg['workers']))
         return expected,actual
     def worker_artifacts_ok(self):
         try:
@@ -179,12 +197,15 @@ class Backend:
         connection=json.loads(self.connection.read_text()) if self.connection.is_file() else {}
         nodes=self.inventory();credentials=self.state/'dashboard-access.json'
         if not credentials.is_file():raise DeployError('Saved fleet dashboard credentials are missing; login recovery required')
-        if self.connection.is_file():private_json(self.state/('manager-before-unified-'+str(time.time_ns())+'.json'),connection)
+        previous=dict(connection)
         connection.update(provider='digitalocean',repo=str(self.cnc),ssh_alias=nodes['controller']['name'],ssh_config=str(self.state/'ssh_config'),
             credentials_file=str(credentials),remote_port=3000,local_port=connection.get('local_port',8120),
             drive_oauth_auto_restore=True,drive_oauth_managed=True,drive_callback_url='http://localhost:8080/api/config/gdrive/callback')
-        private_json(self.connection,connection)
-        if sys.platform=='darwin':
+        changed=previous!=connection
+        if changed:
+            if previous:private_json(self.state/('manager-before-unified-'+str(time.time_ns())+'.json'),previous)
+            private_json(self.connection,connection)
+        if changed and sys.platform=='darwin':
             core=load(self.cnc/'infra/cnc_manager.py','cnc_unified_profile_manager')
             core.install(connection,self.connection,no_browser=True)
         if self.cfg.get('_config_path'):self.manager.save(Path(self.cfg['_config_path']),{k:v for k,v in self.cfg.items() if not k.startswith('_')})
@@ -213,9 +234,30 @@ class Backend:
             if time.monotonic()>=deadline:raise DeployError('Internet Map worker heartbeats not verified')
             time.sleep(2)
         return {'deployment_id':result['id'],'workers':8}
+    def storage_ok(self):
+        try:
+            code="import subprocess,json;command=['runuser','-u','internet-map','--','/opt/internet-map/venv/bin/python','-c',\"import psycopg,json;db=psycopg.connect('dbname=internet_map_get user=internet-map host=/var/run/postgresql',autocommit=True);print(json.dumps(db.execute('SELECT writer,minimum_reader,enabled FROM get_receipt_control CROSS JOIN get_capacity_policy').fetchone()))\"];print(subprocess.check_output(command,text=True).strip())"
+            writer,floor,enabled=json.loads(self.manager.remote(self.cfg,code,timeout=20))
+            return writer=='compact' and floor>=2 and enabled
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,self.manager.ManagerError):return False
+    def activate_storage(self):
+        code="import subprocess;subprocess.run(['python3','/opt/internet-map/infra/activate-compact-storage.py'],check=True,timeout=180)"
+        self.manager.remote(self.cfg,code,timeout=200)
+        if not self.storage_ok():raise DeployError('Storage cutover not verified; legacy metadata retained')
+        return {'compact_writer':True,'capacity_forecast':True}
     def durable_inputs(self):
         setup=self.setup();setup.nodes=self.inventory();setup.durable_proof()
         return {'stable_root_inputs_verified':True}
+    def inputs_ok(self):
+        try:
+            proof=json.loads(self.manager.remote(self.cfg,INPUT_PROOF))
+            if set(proof)!=set(self.cfg['workers']):return False
+            from concurrent.futures import ThreadPoolExecutor
+            def inspect(name):
+                code="import hashlib,json;from pathlib import Path;print(json.dumps({'sha':hashlib.sha256(Path('/root/cnc-setup-proof.txt').read_bytes()).hexdigest()}))"
+                return json.loads(self.manager.remote(dict(self.cfg,controller=name),code,timeout=20))['sha']==proof[name]
+            with ThreadPoolExecutor(max_workers=4) as pool:return all(pool.map(inspect,proof))
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,self.manager.ManagerError):return False
     def drive(self):
         core=load(self.cnc/'infra/cnc_manager.py','cnc_unified_manager');helper=core.drive_helper()
         profile=core.SUPPORT/'drive-oauth-profile.json'
@@ -226,17 +268,45 @@ class Backend:
         return {'authorized':ready,'requires_google_consent':not ready}
 
 
-CNC_STATUS=r'''
-import hashlib,json,sys,urllib.request,subprocess
+START_EXISTING=r'''
+import json,sys,subprocess
+b=json.load(sys.stdin)
+for unit in b['units']:
+ if unit not in ('cnc-server','cnc-ui','cnc-worker'):raise ValueError('Unsupported recovery unit')
+ state=subprocess.check_output(['systemctl','show',unit,'-p','ActiveState','--value'],text=True).strip()
+ if state in ('inactive','failed'):
+  subprocess.run(['systemctl','reset-failed',unit],check=True)
+  subprocess.run(['systemctl','start',unit],check=True,timeout=45)
+print(json.dumps({'started_missing_services':True}))
+'''
+
+INPUT_PROOF=r'''
+import json,urllib.request
 from pathlib import Path
-b=json.load(sys.stdin);cfg=json.loads(Path('/opt/cnc/config.json').read_text())
-base='http://'+cfg['http_addr']
-with urllib.request.urlopen(base+'/api/workers',timeout=8) as response:workers=json.load(response)
-expected=set(b['workers']);online={w['id'] for w in workers if w.get('status') in ('online','busy')}
-units=all(subprocess.run(['systemctl','is-active','--quiet',u]).returncode==0 for u in ['cnc-server','cnc-ui'])
-with urllib.request.urlopen('http://127.0.0.1:3000/login',timeout=8) as response:ui=response.status==200
-artifact=Path('/opt/cnc/cnc-worker-linux')
-print(json.dumps({'ready':units and ui and expected<=online and artifact.is_file()}))
+cfg=json.loads(Path('/opt/cnc/config.json').read_text());job=json.loads(Path('/opt/cnc-deploy/durable-setup-job.json').read_text())['job_id']
+with urllib.request.urlopen('http://'+cfg['http_addr']+'/api/jobs/'+job+'/tasks',timeout=15) as response:tasks=json.load(response)
+if any(t['status']!='completed' or t.get('result',{}).get('exit_code')!=0 for t in tasks):raise RuntimeError('Proof job is not completed')
+print(json.dumps({t['assigned_to']:t['result']['stdout'].split()[0] for t in tasks}))
+'''
+
+CNC_STATUS=r'''
+import json,sys,urllib.request,subprocess
+from pathlib import Path
+b=json.load(sys.stdin)
+if not Path('/opt/cnc/config.json').exists() and not Path('/opt/cnc/cnc-server').exists():
+ print(json.dumps({'state':'absent','ready':False}));sys.exit(0)
+result={'state':'degraded','ready':False}
+try:
+ cfg=json.loads(Path('/opt/cnc/config.json').read_text());base='http://'+cfg['http_addr']
+ with urllib.request.urlopen(base+'/api/workers',timeout=8) as response:workers=json.load(response)
+ expected=set(b['workers']);online={w['id'] for w in workers if w.get('status') in ('online','busy')}
+ units=all(subprocess.run(['systemctl','is-active','--quiet',u]).returncode==0 for u in ['cnc-server','cnc-ui'])
+ with urllib.request.urlopen('http://127.0.0.1:3000/login',timeout=8) as response:ui=response.status==200
+ result['offline_workers']=sorted(expected-online)
+ result['ready']=units and ui and expected<=online and Path('/opt/cnc/cnc-worker-linux').is_file()
+ if result['ready']:result['state']='healthy'
+except Exception as error:result['reason']=type(error).__name__
+print(json.dumps(result))
 '''
 
 
@@ -257,10 +327,11 @@ def execute(manager,cfg,map_deploy,backend=None):
         # A changed release invalidates the journal, so its worker artifact is
         # reconciled even if old agent heartbeats are still healthy.
         journal.phase('internet_map_workers',backend.map_workers,backend.workers_ok)
-        journal.phase('durable_inputs',backend.durable_inputs,lambda:backend.cnc_ok() and backend.workers_ok())
+        journal.phase('compact_storage',backend.activate_storage,backend.storage_ok)
+        journal.phase('durable_inputs',backend.durable_inputs,backend.inputs_ok)
         result=backend.drive()
         journal.mark('drive','completed' if result['authorized'] else 'action_required',**result)
-        checks={'cnc':backend.cnc_ok(),'internet_map':backend.map_ok(),'workers':backend.workers_ok()}
+        checks={'cnc':backend.cnc_ok(),'internet_map':backend.map_ok(),'workers':backend.workers_ok(),'storage':backend.storage_ok()}
         if not all(checks.values()):
             journal.value['status']='verification_failed';private_json(journal.path,journal.value)
             raise DeployError('Final verification failed: '+', '.join(name for name,ok in checks.items() if not ok))

@@ -35,7 +35,7 @@ def save(path,value):
     fd,name=tempfile.mkstemp(prefix='.profile-',dir=path.parent)
     try:
         os.fchmod(fd,0o600)
-        with os.fdopen(fd,'w') as out:json.dump(value,out,indent=2);out.write('\n')
+        with os.fdopen(fd,'w') as out:json.dump(value,out,indent=2);out.write('\n');out.flush();os.fsync(out.fileno())
         os.replace(name,path)
     finally:Path(name).unlink(missing_ok=True)
 
@@ -116,7 +116,7 @@ def package_paths(repo,cnc):
         for p in (repo/folder).iterdir():
             if p.suffix in ('.py','.go','.sql','.mod','.sum','.service','.timer'):include(p,str(p.relative_to(repo)))
     include(repo/'s3_datasets.py','s3_datasets.py')
-    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py','test_pipeline.py','test_control_isolation.py','test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_receipt_ledger.py','test_unified_deploy.py','test_internet_map_manager.py','test_standalone_deploy.py']:include(repo/'tests'/name,'tests/'+name)
+    for name in ['test_get_v2.py','test_wordpress_export_v2.py','test_cnc_deploy.py','test_crtsh.py','test_ctbulk.py','test_s3_datasets.py','test_s3_source.py','test_blocks.py','test_snapshots.py','test_plugins.py','test_plugin_search.py','test_campaign.py','test_collection.py','test_wordpress_live.py','test_commoncrawl_manifest.py','test_wordpress_backup.py','test_schema_revision.py','test_pipeline.py','test_control_isolation.py','test_service_reconnect.py','test_postgres_tuning.py','test_storage_retention.py','test_release_dedupe.py','test_receipt_ledger.py','test_unified_deploy.py','test_internet_map_manager.py','test_standalone_deploy.py','test_pipeline_v4.py','test_progress_recovery.py']:include(repo/'tests'/name,'tests/'+name)
     for base,dirs,names in os.walk(repo/'web'):
         dirs[:]=[d for d in dirs if not d.startswith('.') and d not in ('node_modules','archive','__pycache__') and not (Path(base)/d).is_symlink()]
         for name in names:
@@ -213,17 +213,21 @@ with tarfile.open(archive) as package:
  for name in ['install-durable-pipeline.py','release_components.py']:
   (directory/name).write_bytes(package.extractfile('infra/'+name).read())
 launcher=directory/'launch.py'
-launcher.write_text('import subprocess,sys,importlib.util\nfrom pathlib import Path\n'+
+launcher.write_text('import subprocess,sys,importlib.util,fcntl\nfrom pathlib import Path\n'+
+ "lock=Path('/run/lock/internet-map-release.lock').open('a')\nfcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"+
  'archive='+repr(str(archive))+'\nsha='+repr(b['sha256'])+'\nstandalone='+repr(bool(b.get('standalone')))+'\n'+
  'base='+repr(str(script))+'\n'+
- "if not Path('/etc/internet-map/control.env').exists() or standalone: subprocess.run([sys.executable,base,*(['--standalone'] if standalone else []),'--archive',archive,'--sha256',sha],check=True)\n"+
- "if not standalone:\n subprocess.run([sys.executable,str(Path(__file__).with_name('install-durable-pipeline.py')),'--archive',archive,'--sha256',sha],check=True)\n spec=importlib.util.spec_from_file_location('base_installer',base);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)\n module.ensure_cnc_api(Path('/opt/internet-map/releases')/('durable-'+sha[:20]))\n")
+ "if not Path('/etc/internet-map/control.env').exists(): subprocess.run([sys.executable,base,*(['--standalone'] if standalone else []),'--archive',archive,'--sha256',sha],check=True)\n"+
+ "if Path('/opt/internet-map/get_control').exists():\n subprocess.run([sys.executable,str(Path(__file__).with_name('install-durable-pipeline.py')),'--archive',archive,'--sha256',sha],check=True)\nif not standalone:\n spec=importlib.util.spec_from_file_location('base_installer',base);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)\n module.ensure_cnc_api(Path('/opt/internet-map/releases')/('durable-'+sha[:20]))\n")
 launcher.chmod(0o700)
 unit='internet-map-install-'+b['sha256'][:20]
 state=dict(line.split('=',1) for line in subprocess.check_output(['systemctl','show',unit,'-p','LoadState','-p','ActiveState','-p','Result'],text=True).splitlines() if '=' in line)
-if state.get('LoadState')=='loaded' and (state.get('ActiveState') in ('active','activating') or state.get('Result')=='success' and state.get('ActiveState')=='inactive'):
+receipt=Path('/opt/internet-map/get_control').resolve().parent/'receipt.json'
+try:installed=json.loads(receipt.read_text()).get('release')==b['sha256']
+except (OSError,ValueError):installed=False
+if state.get('LoadState')=='loaded' and (state.get('ActiveState') in ('active','activating') or installed and state.get('Result')=='success' and state.get('ActiveState')=='inactive'):
  print(json.dumps({'unit':unit}));sys.exit(0)
-if state.get('ActiveState')=='failed':subprocess.run(['systemctl','reset-failed',unit],check=True)
+if state.get('LoadState')=='loaded':unit+='-'+b['nonce']
 subprocess.run(['systemd-run','--unit='+unit,'--property=Nice=10','--property=MemoryMax=2G','--property=CPUQuota=200%','python3',str(launcher)],check=True,stdout=subprocess.DEVNULL)
 print(json.dumps({'unit':unit}))
 '''
@@ -235,12 +239,16 @@ import json,subprocess,sys
 b=json.load(sys.stdin);unit=b['unit']
 r=subprocess.check_output(['systemctl','show',unit,'-p','ActiveState','-p','Result','-p','ExecMainStatus'],text=True)
 v=dict(line.split('=',1) for line in r.splitlines() if '=' in line)
+p=__import__('pathlib').Path('/opt/internet-map/get_control').resolve().parent/'receipt.json'
+try:v['release']=json.loads(p.read_text()).get('release')
+except (OSError,ValueError):v['release']=None
 v['log']=subprocess.check_output(['journalctl','-u',unit,'-n','6','--no-pager','-o','cat'],text=True)
 print(json.dumps(v))
 """,{'unit':unit}))
             if state['log']!=last:print(state['log'].strip(),flush=True);last=state['log']
             if state['ActiveState'] in ('inactive','failed'):
                 if state.get('Result')!='success' or state.get('ExecMainStatus')!='0':raise ManagerError('Controller installation failed; inspect '+unit)
+                if state.get('release')!=digest:raise ManagerError('Installer finished without the expected installed-release receipt; retry deployment safely')
                 break
             time.sleep(3)
     if not controller_only and not cfg.get("standalone"):deploy_workers(cfg)

@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 from s3_datasets import client,upload,restore
 from .pipeline import decode_payload
+from . import journal
 from .service_health import Health,configure,infrastructure_error
 
 MAX_ARCHIVE_BYTES=32*1024*1024
@@ -22,11 +23,11 @@ def reserve(db,limit=16000):
         if not db.execute('SELECT pg_try_advisory_xact_lock(174983,0)').fetchone()[0]:return None
         pending=db.execute("SELECT id FROM get_pipeline_archives WHERE state='pending' ORDER BY created_at LIMIT 1 FOR UPDATE").fetchone()
         if pending:return pending[0]
-        ids=[r[0] for r in db.execute('SELECT id FROM get_pipeline_inbox WHERE archive_id IS NULL AND payload IS NOT NULL ORDER BY id LIMIT %s FOR UPDATE SKIP LOCKED',(limit,)).fetchall()]
+        ids=[r[0] for r in db.execute('SELECT id FROM get_journal_rows WHERE archive_id IS NULL AND payload IS NOT NULL ORDER BY id LIMIT %s',(limit,)).fetchall()]
         if not ids:return None
         ident=uuid4()
         db.execute('INSERT INTO get_pipeline_archives(id,metadata) VALUES(%s,%s::jsonb)',(ident,json.dumps({'events':len(ids),'first_event':ids[0],'last_event':ids[-1],'format':'internet-map-result-events-v3'})))
-        db.execute('UPDATE get_pipeline_inbox SET archive_id=%s WHERE id=ANY(%s)',(ident,ids))
+        journal.set_archive(db,ids,ident)
         return ident
 
 
@@ -41,7 +42,7 @@ def archive(db,directory,s3=None,progress=None):
         # Stable event IDs/order and deterministic gzip permit exact retry after
         # an upload/manifest failure without changing the object hash.
         with db.transaction(),temp.open('wb') as output,gzip.GzipFile(filename='',fileobj=output,mode='wb',mtime=0,compresslevel=6) as compressed,db.cursor(name='event_archive') as cursor:
-            cursor.execute('SELECT e.id,e.partition,e.run_id,e.attempt_id,e.task_id,e.domain_id,e.host,e.owner,e.generation,e.outcome,e.terminal,e.payload,e.dataset_id,e.protocol,p.policy,e.received_at FROM get_pipeline_inbox e JOIN get_pipeline_run_profiles p ON p.run_id=e.run_id WHERE e.archive_id=%s ORDER BY e.id',(ident,))
+            cursor.execute('SELECT e.id,e.partition,e.run_id,e.attempt_id,e.task_id,e.domain_id,e.host,e.owner,e.generation,e.outcome,e.terminal,e.payload,e.dataset_id,e.protocol,p.policy,e.received_at FROM get_journal_rows e JOIN get_pipeline_run_profiles p ON p.run_id=e.run_id WHERE e.archive_id=%s ORDER BY e.id',(ident,))
             keys=[c.name for c in cursor.description] if cursor.description else None
             for row in cursor:
                 if keys is None:keys=[c.name for c in cursor.description]
@@ -74,12 +75,12 @@ def archive(db,directory,s3=None,progress=None):
 
 def split_pending(db,ident):
     with db.transaction():
-        ids=[row[0] for row in db.execute('SELECT id FROM get_pipeline_inbox WHERE archive_id=%s ORDER BY id FOR UPDATE',(ident,)).fetchall()]
+        ids=[row[0] for row in db.execute('SELECT id FROM get_journal_rows WHERE archive_id=%s ORDER BY id',(ident,)).fetchall()]
         if len(ids)<2:raise ValueError('Single event exceeds validated archive bound')
         child=uuid4();tail=ids[len(ids)//2:];head=ids[:len(ids)//2]
         def metadata(values):return json.dumps({'events':len(values),'first_event':values[0],'last_event':values[-1],'format':'internet-map-result-events-v3'})
         db.execute('INSERT INTO get_pipeline_archives(id,metadata) VALUES(%s,%s::jsonb)',(child,metadata(tail)))
-        db.execute('UPDATE get_pipeline_inbox SET archive_id=%s WHERE id=ANY(%s)',(child,tail))
+        journal.set_archive(db,tail,child,ident)
         db.execute('UPDATE get_pipeline_archives SET metadata=%s::jsonb,error=NULL WHERE id=%s',(metadata(head),ident))
 
 
@@ -92,7 +93,7 @@ def cleanup_phase(db,name,limit=1000):
         after=db.execute('SELECT cursor FROM get_storage_progress WHERE name=%s FOR UPDATE',('gc_'+name,)).fetchone()[0]
         scanned=[];removed=0
         if name=='payload':
-            scanned=[r[0] for r in db.execute("SELECT id FROM get_pipeline_inbox WHERE id>%s AND state='projected' AND payload IS NOT NULL ORDER BY id LIMIT %s",(after,limit)).fetchall()]
+            scanned=[r[0] for r in db.execute("SELECT id FROM get_journal_rows WHERE id>%s AND storage='legacy' AND state='projected' AND payload IS NOT NULL ORDER BY id LIMIT %s",(after,limit)).fetchall()]
             rows=db.execute('''UPDATE get_pipeline_inbox e SET payload=NULL FROM get_pipeline_archives a,get_pipeline_config c
                 WHERE e.id=ANY(%s) AND a.id=e.archive_id AND a.state='verified' AND c.id=1
                 AND e.received_at<now()-(c.hot_seconds*interval '1 second') RETURNING e.task_id,e.generation''',(scanned,)).fetchall()
@@ -104,7 +105,7 @@ def cleanup_phase(db,name,limit=1000):
                 db.execute('DELETE FROM get_results r USING pipeline_expired_results e WHERE r.task_id=e.task_id AND r.generation=e.generation')
             removed=len(rows)
         elif name=='inbox':
-            scanned=[r[0] for r in db.execute("SELECT id FROM get_pipeline_inbox WHERE id>%s AND state='projected' AND payload IS NULL ORDER BY id LIMIT %s",(after,limit)).fetchall()]
+            scanned=[r[0] for r in db.execute("SELECT id FROM get_journal_rows WHERE id>%s AND storage='legacy' AND state='projected' AND payload IS NULL ORDER BY id LIMIT %s",(after,limit)).fetchall()]
             removed=db.execute('''DELETE FROM get_pipeline_inbox e USING get_pipeline_archives a,get_pipeline_config c
                 WHERE e.id=ANY(%s) AND a.id=e.archive_id AND a.state='verified' AND c.id=1
                 AND e.received_at<now()-(c.hot_seconds*interval '1 second') AND (
@@ -113,14 +114,20 @@ def cleanup_phase(db,name,limit=1000):
         elif name=='compact':
             removed=compact(db,limit)
         elif name=='receipts':
-            removed=db.execute('''DELETE FROM get_pipeline_receipts WHERE (run_id,attempt_id) IN (
-                SELECT a.run_id,a.attempt_id FROM get_pipeline_receipts a JOIN get_runs r ON r.id=a.run_id
-                WHERE r.state IN ('completed','stopped') AND r.finished_at<now()-interval '7 days'
-                AND a.received_at<now()-interval '7 days' ORDER BY a.received_at LIMIT %s FOR UPDATE OF a SKIP LOCKED)''',(limit,)).rowcount
-            db.execute('''DELETE FROM get_attempt_receipts WHERE attempt_id IN (SELECT a.attempt_id FROM get_attempt_receipts a
-                JOIN get_tasks t ON t.id=a.task_id JOIN get_runs r ON r.id=t.run_id
-                WHERE r.state IN ('completed','stopped') AND r.finished_at<now()-interval '7 days'
-                AND a.received_at<now()-interval '7 days' ORDER BY a.received_at LIMIT %s FOR UPDATE OF a SKIP LOCKED)''',(limit,))
+            writer=db.execute('SELECT writer FROM get_receipt_control WHERE id=1 FOR SHARE').fetchone()[0]
+            db.execute("DELETE FROM get_admission_seconds WHERE second<now()-interval '1 hour'")
+            if writer=='compact':
+                from .receipt_retention import expire
+                removed=expire(db)
+            else:
+                removed=db.execute('''DELETE FROM get_pipeline_receipts WHERE (run_id,attempt_id) IN (
+                    SELECT a.run_id,a.attempt_id FROM get_pipeline_receipts a JOIN get_runs r ON r.id=a.run_id
+                    WHERE r.state IN ('completed','stopped') AND r.finished_at<now()-interval '7 days'
+                    AND a.received_at<now()-interval '7 days' ORDER BY a.received_at LIMIT %s FOR UPDATE OF a SKIP LOCKED)''',(limit,)).rowcount
+                db.execute('''DELETE FROM get_attempt_receipts WHERE attempt_id IN (SELECT a.attempt_id FROM get_attempt_receipts a
+                    JOIN get_tasks t ON t.id=a.task_id JOIN get_runs r ON r.id=t.run_id
+                    WHERE r.state IN ('completed','stopped') AND r.finished_at<now()-interval '7 days'
+                    AND a.received_at<now()-interval '7 days' ORDER BY a.received_at LIMIT %s FOR UPDATE OF a SKIP LOCKED)''',(limit,))
         else:raise ValueError('Unknown cleanup phase')
         db.execute('''UPDATE get_storage_progress SET cursor=%s,updated_at=now(),detail=jsonb_build_object(
             'batch',%s,'removed',%s,'total_removed',coalesce((detail->>'total_removed')::bigint,0)+%s) WHERE name=%s''',(scanned[-1] if scanned else 0,limit,removed,removed,'gc_'+name))

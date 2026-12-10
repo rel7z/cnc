@@ -20,6 +20,23 @@ class TraceDB:
         return answer
 
 
+def admit_request(db,root,owner,action,payload,protocol=2):
+    mode=pipeline.enabled(db,owner);credit=pipeline.admission_credit(db,root)
+    def admit():
+        if action=='blocks-submit':
+            return blocks.submit(db,owner,payload['block_id'],int(payload['generation']),payload['results'],deferred=mode,protocol=protocol)
+        if action=='submit':
+            ids=pipeline.admit(db,owner,payload['results'],protocol,payload.get('run_id')) if mode else store.submit(db,owner,payload['results'],protocol,payload.get('run_id'))
+            return {'persisted':ids,'ack_stage':'durable' if mode else 'projected'}
+        raise ValueError('Unsupported admission operation')
+    if mode and not credit['credit']:
+        from .receipt_admission import replay_only,AdmissionHeld
+        try:
+            with replay_only(),db.transaction(force_rollback=True):return admit()
+        except AdmissionHeld:return {'overloaded':True,**credit}
+    return admit()
+
+
 def application(pool,root):
     slots=asyncio.Semaphore(8);latencies=deque(maxlen=4096)
     async def accept(request):
@@ -32,16 +49,8 @@ def application(pool,root):
                 db=TraceDB(raw) if os.environ.get('GET_PIPELINE_TRACE_SQL') else raw
                 row=db.execute('SELECT id FROM get_workers WHERE token_hash=%s AND NOT revoked',(hashlib.sha256(token[7:].encode()).hexdigest(),)).fetchone()
                 if not row:return None
-                owner=row[0];mode=pipeline.enabled(db,owner)
-                credit=pipeline.admission_credit(db,root)
-                if mode and not credit['credit']:return {'overloaded':True,**credit}
-                action=request.match_info['action'];protocol=3 if request.match_info.get('version')=='v3' else 2
-                if action=='blocks-submit':
-                    response=blocks.submit(db,owner,payload['block_id'],int(payload['generation']),payload['results'],deferred=mode,protocol=protocol)
-                elif action=='submit':
-                    ids=pipeline.admit(db,owner,payload['results'],protocol) if mode else store.submit(db,owner,payload['results'])
-                    response={'persisted':ids,'ack_stage':'durable' if mode else 'projected'}
-                else:raise ValueError('Unsupported admission operation')
+                owner=row[0];action=request.match_info['action'];protocol=3 if request.match_info.get('version')=='v3' else 2
+                response=admit_request(db,root,owner,action,payload,protocol)
                 if isinstance(db,TraceDB):response['_sql_ms']=db.samples
                 return response
         started=time.perf_counter()
@@ -55,7 +64,7 @@ def application(pool,root):
     app=web.Application(client_max_size=12*1024*1024)
     async def health(request):
         ordered=sorted(latencies)
-        return web.json_response({'ack_p95_ms':ordered[max(0,int(len(ordered)*.95)-1)] if ordered else None,'sample_size':len(ordered),'available_slots':slots._value})
+        return web.json_response({'reader_version':__import__('get_control.receipt_ledger',fromlist=['READER_VERSION']).READER_VERSION,'ack_p95_ms':ordered[max(0,int(len(ordered)*.95)-1)] if ordered else None,'sample_size':len(ordered),'available_slots':slots._value})
     app.router.add_get('/health',health)
     app.router.add_post('/api/{version:v2|v3}/agent/{action:blocks-submit|submit}',accept)
     return app
@@ -64,7 +73,14 @@ def application(pool,root):
 def main():
     from psycopg_pool import ConnectionPool
     with ConnectionPool(os.environ['GET_DATABASE_URL'],min_size=2,max_size=8,kwargs={'autocommit':True}) as pool:
-        pool.wait();web.run_app(application(pool,Path('/var/lib/internet-map')),host='127.0.0.1',port=3511,access_log=None)
+        pool.wait()
+        with pool.connection() as db:
+            from .receipt_ledger import reader_guard
+            reader_guard(db)
+            if db.execute('SELECT enabled FROM get_journal_config WHERE id=1').fetchone()[0]:
+                from .journal import ensure_windows
+                ensure_windows(db)
+        web.run_app(application(pool,Path('/var/lib/internet-map')),host='127.0.0.1',port=3511,access_log=None)
 
 
 if __name__=='__main__':main()

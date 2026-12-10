@@ -427,3 +427,137 @@ CREATE TABLE IF NOT EXISTS get_block_proof_scan (
  checkpoint_hash bytea NOT NULL DEFAULT decode(repeat('00',32),'hex'),
  archive_receipts jsonb NOT NULL DEFAULT '{}',blocked boolean NOT NULL DEFAULT false
 );
+
+
+CREATE TABLE IF NOT EXISTS get_admission_seconds (
+ run_id uuid NOT NULL,owner text NOT NULL,second timestamptz NOT NULL,
+ attempts bigint NOT NULL,terminal bigint NOT NULL,PRIMARY KEY(run_id,owner,second)
+);
+CREATE INDEX IF NOT EXISTS get_admission_expiry ON get_admission_seconds(second);
+
+
+
+
+
+CREATE TABLE IF NOT EXISTS get_journal_config(id integer PRIMARY KEY CHECK(id=1),enabled boolean NOT NULL DEFAULT false);
+INSERT INTO get_journal_config(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS get_journal_hot (LIKE get_pipeline_inbox INCLUDING DEFAULTS) PARTITION BY RANGE(received_at);
+CREATE TABLE IF NOT EXISTS get_journal_quarantine (LIKE get_pipeline_inbox INCLUDING DEFAULTS);
+DO $journal_default$ BEGIN
+ EXECUTE format('ALTER TABLE get_journal_hot ALTER COLUMN id SET DEFAULT nextval(%L::regclass)',pg_get_serial_sequence('get_pipeline_inbox','id'));
+END $journal_default$;
+CREATE UNIQUE INDEX IF NOT EXISTS get_journal_quarantine_id ON get_journal_quarantine(id);
+CREATE INDEX IF NOT EXISTS get_journal_hot_run ON get_journal_hot(run_id,id);
+CREATE INDEX IF NOT EXISTS get_journal_hot_ready_age ON get_journal_hot(received_at) WHERE state='ready';
+CREATE INDEX IF NOT EXISTS get_journal_hot_id ON get_journal_hot(id);
+CREATE INDEX IF NOT EXISTS get_journal_hot_ready ON get_journal_hot(partition,id) WHERE state='ready';
+CREATE INDEX IF NOT EXISTS get_journal_hot_archive ON get_journal_hot(id) WHERE archive_id IS NULL AND payload IS NOT NULL;
+CREATE INDEX IF NOT EXISTS get_journal_hot_block ON get_journal_hot(block_id,id);
+CREATE INDEX IF NOT EXISTS get_journal_hot_archive_rows ON get_journal_hot(archive_id,id);
+CREATE INDEX IF NOT EXISTS get_journal_quarantine_archive ON get_journal_quarantine(archive_id,id);
+CREATE OR REPLACE VIEW get_journal_rows AS
+ SELECT id,partition,run_id,attempt_id,task_id,domain_id,host,owner,generation,outcome,terminal,block_id,payload,dataset_id,protocol,received_at,state,failures,error,projected_at,archive_id,'legacy'::text AS storage FROM get_pipeline_inbox UNION ALL
+ SELECT id,partition,run_id,attempt_id,task_id,domain_id,host,owner,generation,outcome,terminal,block_id,payload,dataset_id,protocol,received_at,state,failures,error,projected_at,archive_id,'hot'::text FROM get_journal_hot UNION ALL
+ SELECT id,partition,run_id,attempt_id,task_id,domain_id,host,owner,generation,outcome,terminal,block_id,payload,dataset_id,protocol,received_at,state,failures,error,projected_at,archive_id,'quarantine'::text FROM get_journal_quarantine;
+CREATE OR REPLACE FUNCTION get_journal_write() RETURNS trigger LANGUAGE plpgsql AS $function$
+DECLARE source_table text;target_table text;current_row get_pipeline_inbox%ROWTYPE;hot boolean;
+BEGIN
+ SELECT enabled INTO hot FROM get_journal_config WHERE id=1;
+ IF TG_OP='INSERT' THEN
+  target_table=CASE WHEN hot THEN 'get_journal_hot' ELSE 'get_pipeline_inbox' END;
+  EXECUTE format('INSERT INTO %I (id,partition,run_id,attempt_id,task_id,domain_id,host,owner,generation,outcome,terminal,block_id,payload,dataset_id,protocol,received_at,state,failures,error,projected_at,archive_id) OVERRIDING SYSTEM VALUE VALUES (' || 'coalesce(($1).id,nextval(pg_get_serial_sequence(''get_pipeline_inbox'',''id''))),($1).partition,($1).run_id,($1).attempt_id,($1).task_id,($1).domain_id,($1).host,($1).owner,($1).generation,($1).outcome,($1).terminal,($1).block_id,($1).payload,($1).dataset_id,coalesce(($1).protocol,2),coalesce(($1).received_at,now()),coalesce(($1).state,''ready''),coalesce(($1).failures,0),($1).error,($1).projected_at,($1).archive_id' || ') RETURNING id,partition,run_id,attempt_id,task_id,domain_id,host,owner,generation,outcome,terminal,block_id,payload,dataset_id,protocol,received_at,state,failures,error,projected_at,archive_id',target_table)
+   INTO current_row USING NEW;
+  NEW.id=current_row.id;
+NEW.partition=current_row.partition;
+NEW.run_id=current_row.run_id;
+NEW.attempt_id=current_row.attempt_id;
+NEW.task_id=current_row.task_id;
+NEW.domain_id=current_row.domain_id;
+NEW.host=current_row.host;
+NEW.owner=current_row.owner;
+NEW.generation=current_row.generation;
+NEW.outcome=current_row.outcome;
+NEW.terminal=current_row.terminal;
+NEW.block_id=current_row.block_id;
+NEW.payload=current_row.payload;
+NEW.dataset_id=current_row.dataset_id;
+NEW.protocol=current_row.protocol;
+NEW.received_at=current_row.received_at;
+NEW.state=current_row.state;
+NEW.failures=current_row.failures;
+NEW.error=current_row.error;
+NEW.projected_at=current_row.projected_at;
+NEW.archive_id=current_row.archive_id;
+  NEW.storage=CASE WHEN hot THEN 'hot' ELSE 'legacy' END;
+  RETURN NEW;
+ END IF;
+ source_table=CASE OLD.storage WHEN 'legacy' THEN 'get_pipeline_inbox' WHEN 'hot' THEN 'get_journal_hot' WHEN 'quarantine' THEN 'get_journal_quarantine' ELSE NULL END;
+ IF source_table IS NULL THEN RAISE EXCEPTION 'Invalid journal storage'; END IF;
+ EXECUTE format('SELECT id,partition,run_id,attempt_id,task_id,domain_id,host,owner,generation,outcome,terminal,block_id,payload,dataset_id,protocol,received_at,state,failures,error,projected_at,archive_id FROM %I WHERE id=$1 AND received_at=$2 FOR UPDATE',source_table) INTO current_row USING OLD.id,OLD.received_at;
+ IF current_row.id IS NULL THEN RETURN NULL; END IF;
+ IF TG_OP='DELETE' THEN
+  IF current_row.state IS DISTINCT FROM OLD.state OR current_row.archive_id IS DISTINCT FROM OLD.archive_id OR current_row.payload IS DISTINCT FROM OLD.payload THEN RETURN NULL; END IF;
+  EXECUTE format('DELETE FROM %I WHERE id=$1 AND received_at=$2',source_table) USING OLD.id,OLD.received_at;
+  RETURN OLD;
+ END IF;
+ IF NEW.attempt_id IS DISTINCT FROM OLD.attempt_id OR NEW.block_id IS DISTINCT FROM OLD.block_id OR NEW.dataset_id IS DISTINCT FROM OLD.dataset_id OR NEW.domain_id IS DISTINCT FROM OLD.domain_id OR NEW.generation IS DISTINCT FROM OLD.generation OR NEW.host IS DISTINCT FROM OLD.host OR NEW.id IS DISTINCT FROM OLD.id OR NEW.outcome IS DISTINCT FROM OLD.outcome OR NEW.owner IS DISTINCT FROM OLD.owner OR NEW.partition IS DISTINCT FROM OLD.partition OR NEW.protocol IS DISTINCT FROM OLD.protocol OR NEW.run_id IS DISTINCT FROM OLD.run_id OR NEW.task_id IS DISTINCT FROM OLD.task_id OR NEW.terminal IS DISTINCT FROM OLD.terminal OR NEW.received_at IS DISTINCT FROM OLD.received_at THEN RAISE EXCEPTION 'Journal identity is immutable'; END IF;
+ IF NEW.payload IS DISTINCT FROM OLD.payload THEN current_row.payload=NEW.payload; END IF;
+IF NEW.received_at IS DISTINCT FROM OLD.received_at THEN current_row.received_at=NEW.received_at; END IF;
+IF NEW.state IS DISTINCT FROM OLD.state THEN current_row.state=NEW.state; END IF;
+IF NEW.failures IS DISTINCT FROM OLD.failures THEN current_row.failures=NEW.failures; END IF;
+IF NEW.error IS DISTINCT FROM OLD.error THEN current_row.error=NEW.error; END IF;
+IF NEW.projected_at IS DISTINCT FROM OLD.projected_at THEN current_row.projected_at=NEW.projected_at; END IF;
+IF NEW.archive_id IS DISTINCT FROM OLD.archive_id THEN current_row.archive_id=NEW.archive_id; END IF;
+ target_table=source_table;
+ IF current_row.state='quarantined' THEN target_table='get_journal_quarantine'; END IF;
+ IF OLD.storage='quarantine' AND current_row.state='ready' THEN
+  target_table=CASE WHEN hot THEN 'get_journal_hot' ELSE 'get_pipeline_inbox' END;
+  current_row.received_at=now();current_row.archive_id=NULL;current_row.failures=0;current_row.error=NULL;current_row.projected_at=NULL;
+ END IF;
+ IF target_table!=source_table THEN
+  EXECUTE format('INSERT INTO %I (id,partition,run_id,attempt_id,task_id,domain_id,host,owner,generation,outcome,terminal,block_id,payload,dataset_id,protocol,received_at,state,failures,error,projected_at,archive_id) OVERRIDING SYSTEM VALUE SELECT ($1).*',target_table) USING current_row;
+  EXECUTE format('DELETE FROM %I WHERE id=$1 AND received_at=$2',source_table) USING OLD.id,OLD.received_at;
+ ELSE
+  EXECUTE format('UPDATE %I SET payload=($1).payload,received_at=($1).received_at,state=($1).state,failures=($1).failures,error=($1).error,projected_at=($1).projected_at,archive_id=($1).archive_id WHERE id=$2 AND received_at=$3',source_table) USING current_row,OLD.id,OLD.received_at;
+ END IF;
+ NEW.id=current_row.id;
+NEW.partition=current_row.partition;
+NEW.run_id=current_row.run_id;
+NEW.attempt_id=current_row.attempt_id;
+NEW.task_id=current_row.task_id;
+NEW.domain_id=current_row.domain_id;
+NEW.host=current_row.host;
+NEW.owner=current_row.owner;
+NEW.generation=current_row.generation;
+NEW.outcome=current_row.outcome;
+NEW.terminal=current_row.terminal;
+NEW.block_id=current_row.block_id;
+NEW.payload=current_row.payload;
+NEW.dataset_id=current_row.dataset_id;
+NEW.protocol=current_row.protocol;
+NEW.received_at=current_row.received_at;
+NEW.state=current_row.state;
+NEW.failures=current_row.failures;
+NEW.error=current_row.error;
+NEW.projected_at=current_row.projected_at;
+NEW.archive_id=current_row.archive_id;
+ NEW.storage=CASE target_table WHEN 'get_journal_hot' THEN 'hot' WHEN 'get_journal_quarantine' THEN 'quarantine' ELSE 'legacy' END;
+ RETURN NEW;
+END
+$function$;
+DROP TRIGGER IF EXISTS journal_write ON get_journal_rows;
+CREATE TRIGGER journal_write INSTEAD OF INSERT OR UPDATE OR DELETE ON get_journal_rows FOR EACH ROW EXECUTE FUNCTION get_journal_write();
+
+CREATE TABLE IF NOT EXISTS get_receipt_archives (
+ id uuid PRIMARY KEY,source text NOT NULL CHECK(source IN ('legacy','pipeline')),
+ state text NOT NULL DEFAULT 'pending',keys jsonb NOT NULL DEFAULT '[]',
+ receipt jsonb,rows bigint NOT NULL DEFAULT 0,error text,
+ created_at timestamptz NOT NULL DEFAULT now(),verified_at timestamptz,committed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS get_receipt_archive_pending ON get_receipt_archives(created_at) WHERE state='pending';
+
+
+CREATE TABLE IF NOT EXISTS get_capacity_policy(id integer PRIMARY KEY CHECK(id=1),enabled boolean NOT NULL DEFAULT false,sample jsonb,updated_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO get_capacity_policy(id) VALUES(1) ON CONFLICT DO NOTHING;
+
+ALTER TABLE get_pipeline_receipts ADD COLUMN IF NOT EXISTS origin_pipeline boolean NOT NULL DEFAULT true;

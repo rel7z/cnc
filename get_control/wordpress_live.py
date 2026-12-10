@@ -54,12 +54,12 @@ def record(db,owner):
     # Same authoritative receipt/owner/generation fence as result acceptance,
     # before shared task completion. Replay/stale uploads cannot add hosts.
     save(db,'''SELECT regexp_replace(d.host,'^www\\.','') AS host,r.observed_at,r.status_code,lower(substring(r.final_url FROM '^https?://[^/?#]+'))||'/' AS origin
-        FROM get_incoming i JOIN get_attempt_receipts a ON a.attempt_id=i.attempt_id
+        FROM get_incoming i JOIN get_accepted_receipts a ON a.attempt_id=i.attempt_id
         JOIN get_tasks t ON t.id=i.id JOIN get_domains d ON d.id=t.domain_id
         CROSS JOIN LATERAL (SELECT i.outcome AS outcome,(i.payload->>'status_code')::int AS status_code,
             i.payload->'cms' AS cms,i.payload->>'final_url' AS final_url,
             (i.payload->>'observed_at')::timestamptz AS observed_at) r
-        WHERE a.authoritative AND t.state='leased' AND t.owner=%s AND t.generation=i.generation AND '''+PREDICATE,(owner,))
+        WHERE a.authoritative AND a.fresh AND t.state='leased' AND t.owner=%s AND t.generation=i.generation AND '''+PREDICATE,(owner,))
 
 
 def backfill_step(db,size=5000):
