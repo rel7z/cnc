@@ -58,7 +58,7 @@ class SourceIsolationTests(unittest.TestCase):
   import tempfile
   with tempfile.TemporaryDirectory() as root:
    lane=Lane('cc','unused',root);lane.process=MagicMock();lane.process.is_alive.return_value=True
-   lane.pipe=MagicMock();lane.pipe.poll.return_value=False
+   lane.pipe=MagicMock();lane.pipe.get_nowait.side_effect=__import__('queue').Empty
    lane.last_message=0;lane.wait_reason='waiting_worker'
    self.assertEqual(lane.tick(1)['state'],'waiting_worker')
    self.assertEqual(lane.tick(31)['state'],'running')
@@ -73,3 +73,24 @@ class SourceIsolationTests(unittest.TestCase):
    monitor=Monitor(Path(root)/'recovery.json')
    for now in range(0,1000,10):
     self.assertFalse(monitor.observe(Sample('source-ct',0,1,wait_reason='provider_locked'),now).get('recover',False))
+
+
+class SourceTelemetryTests(unittest.TestCase):
+ def test_full_telemetry_queue_never_stops_collection(self):
+  from queue import Queue
+  from get_control.source_lane import Reporter
+  channel=Queue(maxsize=1);reporter=Reporter(channel)
+  for _ in range(10000):reporter.send(1)
+  self.assertEqual(channel.qsize(),1)
+  self.assertEqual(reporter.counter,10000)
+  channel.get_nowait();reporter.send(5)
+  self.assertEqual(channel.get_nowait()['counter'],10005)
+ def test_parent_drain_is_bounded_even_if_source_keeps_reporting(self):
+  from get_control.source_lane import Lane
+  from unittest.mock import MagicMock
+  import tempfile
+  with tempfile.TemporaryDirectory() as root:
+   lane=Lane('cc','unused',root);lane.process=MagicMock();lane.process.is_alive.return_value=True
+   lane.pipe=MagicMock();lane.pipe.get_nowait.return_value={'counter':1,'wait_reason':None}
+   lane.tick(10)
+   self.assertEqual(lane.pipe.get_nowait.call_count,8)

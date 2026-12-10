@@ -6,7 +6,8 @@ from uuid import uuid4
 
 def main():
  if os.geteuid()!=0:raise RuntimeError('Requires root for isolated systemd test')
- root=Path(__file__).resolve().parents[1]
+ root=Path('/opt/internet-map')
+ if not (root/'get_control/projection.py').is_file():raise RuntimeError('Installed application is required for the service-user fixture')
  user=pwd.getpwnam('internet-map');directory=Path(tempfile.mkdtemp(prefix='imap-fault-',dir='/var/tmp'))
  os.chown(directory,user.pw_uid,user.pw_gid);directory.chmod(0o700)
  pg=Path('/usr/lib/postgresql/16/bin');unit='imap-fault-'+uuid4().hex[:12]
@@ -21,6 +22,8 @@ def main():
   while time.monotonic()<until:
    if predicate():return
    time.sleep(.25)
+  subprocess.run(['systemctl','show',unit,'-p','Result','-p','ExecMainStatus','-p','MainPID'])
+  subprocess.run(['journalctl','-u',unit,'-n','30','--no-pager','-o','cat'])
   raise AssertionError('Isolated recovery deadline exceeded')
  try:
   as_user(pg/'initdb','-D',directory/'db','--no-locale','--encoding=UTF8','-A','trust','-U','internet-map')

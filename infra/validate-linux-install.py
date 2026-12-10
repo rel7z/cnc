@@ -42,7 +42,24 @@ def main():
    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
    result=subprocess.run([str(a) for a in durable],capture_output=True,text=True)
    assert result.returncode and 'already running' in result.stderr
-  run(*durable);wait_health()
+  # Exercise the exact Manager launcher. Its dispatching client exits while
+  # systemd owns the install; a second client must attach to that same job.
+  import ast
+  launch_source=next(n.value for n in ast.walk(ast.parse(Path(manager.__file__).read_text())) if isinstance(n,ast.Constant) and isinstance(n.value,str) and 'launcher.write_text' in n.value)
+  payload=json.dumps({'archive':str(archive),'sha256':sha,'standalone':True,'nonce':uuid4().hex[:6]})
+  def dispatch():return json.loads(subprocess.check_output([sys.executable,'-c',launch_source],input=payload,text=True))['unit']
+  install_unit=dispatch();assert dispatch()==install_unit
+  deadline=time.monotonic()+600
+  while True:
+   properties=dict(line.split('=',1) for line in subprocess.check_output(['systemctl','show',install_unit,'-p','ActiveState','-p','Result','-p','ExecMainStatus'],text=True).splitlines())
+   if properties['ActiveState'] in ('inactive','failed'):
+    if properties.get('Result')!='success' or properties.get('ExecMainStatus')!='0':
+     subprocess.run(['journalctl','-u',install_unit,'-n','60','--no-pager']);raise AssertionError('Detached installer did not complete')
+    break
+   if time.monotonic()>deadline:raise AssertionError('Detached installer deadline exceeded')
+   time.sleep(.5)
+  assert dispatch()==install_unit,'Committed installation was needlessly repeated'
+  wait_health()
   run('systemctl','start','internet-map-result-cleanup')
   run(sys.executable,root/'infra/activate-compact-storage.py')
   assert database("print(db.execute('SELECT writer FROM get_receipt_control').fetchone()[0])")=='compact'
@@ -80,6 +97,6 @@ def main():
   # and SIGSTOP a live projector. Production database is never used here.
   run(installed/'venv/bin/python',root/'infra/validate-service-recovery.py')
   assert hashlib.sha256(sentinel.read_bytes()).hexdigest()==sentinel_hash
-  print(json.dumps({'real_installer':True,'concurrent_deploy_refused':True,'immutable_resume':True,'rollback':True,'paused_run_preserved':True,'retained_input_preserved':True,'unchanged_ui_pid':ui_pid,'reader_floor_enforced':True}))
+  print(json.dumps({'real_installer':True,'detached_resume_same_job':True,'concurrent_deploy_refused':True,'immutable_resume':True,'rollback':True,'paused_run_preserved':True,'retained_input_preserved':True,'unchanged_ui_pid':ui_pid,'reader_floor_enforced':True}))
 
 if __name__=='__main__':main()

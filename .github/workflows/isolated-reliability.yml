@@ -26,7 +26,7 @@ jobs:
         if: always()
         run: |
           mkdir -p /tmp/imap-ci-artifacts
-          sudo journalctl --no-pager -u 'internet-map-*' -n 500 > /tmp/imap-ci-artifacts/services.log
+          sudo journalctl --no-pager -u 'internet-map-*' -u 'imap-fault-*' -n 500 > /tmp/imap-ci-artifacts/services.log
           sudo find /opt/internet-map/releases -maxdepth 2 -name '*validation.log' -exec cp '{}' /tmp/imap-ci-artifacts/ \; 2>/dev/null || true
           sudo chmod -R a+rX /tmp/imap-ci-artifacts
       - uses: actions/upload-artifact@v4

@@ -1,8 +1,18 @@
 """Independent checkpointed discovery processes; stalled sources cannot hold peers."""
 import multiprocessing as mp
 import time
+from queue import Empty,Full
 from pathlib import Path
 from .progress import Monitor,Sample
+
+
+class Reporter:
+    """Best-effort telemetry must never become a source's backpressure path."""
+    def __init__(self,channel):self.channel=channel;self.counter=0
+    def send(self,amount=0,wait_reason=None):
+        self.counter+=amount
+        try:self.channel.put_nowait({'counter':self.counter,'at':time.time(),'wait_reason':wait_reason})
+        except Full:pass
 
 
 def work(kind,dsn,root,connection):
@@ -15,23 +25,23 @@ def work(kind,dsn,root,connection):
     threading.Thread(target=stop_with_parent,daemon=True).start()
     from . import campaign,collection
     from .service_health import configure
-    count=0
-    def pulse(amount=1):
-        nonlocal count
-        count+=amount;connection.send({'counter':count,'at':time.time(),'wait_reason':None})
+    # An unconsumed telemetry queue cannot delay child shutdown either.
+    connection.cancel_join_thread()
+    reporter=Reporter(connection)
+    def pulse(amount=1):reporter.send(amount)
     reader=campaign.Reader(Path(root)/'sources',progress=pulse) if kind=='cc' else None
     try:
         with psycopg.connect(dsn,autocommit=True,connect_timeout=5) as db:
             configure(db)
             while True:
-                before=count
+                before=reporter.counter
                 if kind=='cc':campaign.cc_tick(db,reader)
                 else:
                     before_cursor=db.execute('SELECT coalesce(sum(cursor),0) FROM get_wp_campaign_ct').fetchone()[0]
-                    campaign.ct_tick(db,root,collection.RemoteCTClient(db,waiting=lambda reason:connection.send({'counter':count,'wait_reason':reason})) if collection.enabled(db) else None)
+                    campaign.ct_tick(db,root,collection.RemoteCTClient(db,waiting=lambda reason:reporter.send(wait_reason=reason)) if collection.enabled(db) else None)
                     after_cursor=db.execute('SELECT coalesce(sum(cursor),0) FROM get_wp_campaign_ct').fetchone()[0]
                     if after_cursor>before_cursor:pulse(after_cursor-before_cursor)
-                connection.send({'counter':count,'wait_reason':'waiting_source' if count==before else None})
+                reporter.send(wait_reason='waiting_source' if reporter.counter==before else None)
                 time.sleep(1)
     finally:
         if reader:reader.close()
@@ -44,9 +54,9 @@ class Lane:
         now=time.time() if now is None else now
         if self.process:
             try:
-                while self.pipe.poll():
-                    message=self.pipe.recv();self.counter+=message.get('counter',0)-getattr(self,'child_counter',0);self.child_counter=message.get('counter',0);self.wait_reason=message.get('wait_reason');self.last_message=now
-            except EOFError:pass
+                for _ in range(8):
+                    message=self.pipe.get_nowait();self.counter+=message.get('counter',0)-getattr(self,'child_counter',0);self.child_counter=message.get('counter',0);self.wait_reason=message.get('wait_reason');self.last_message=now
+            except Empty:pass
             result=self.monitor.observe(Sample('source-'+self.kind,self.counter,1,wait_reason=self.wait_reason if now-self.last_message<30 else None),now)
             if result.get('recover'):
                 self.close();self.next_at=now+5;return result
@@ -58,9 +68,9 @@ class Lane:
             self.next_at=now+5
         if self.monitor.state.get('source-'+self.kind,{}).get('blocked'):return {'state':'blocked','reason':'recovery_budget_exhausted'}
         if now<self.next_at:return {'state':'provider_cooldown','next_retry_at':self.next_at}
-        context=mp.get_context('spawn');parent,child=context.Pipe(duplex=False)
-        self.child_counter=0;self.pipe=parent
-        self.process=context.Process(target=work,args=(self.kind,self.dsn,self.root,child),daemon=True);self.process.start();child.close()
+        context=mp.get_context('spawn');self.pipe=context.Queue(maxsize=8)
+        self.child_counter=0
+        self.process=context.Process(target=work,args=(self.kind,self.dsn,self.root,self.pipe),daemon=True);self.process.start()
         return {'state':'running'}
     def close(self):
         if self.process:
