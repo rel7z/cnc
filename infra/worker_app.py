@@ -10,12 +10,14 @@ ROOT=Path(__file__).resolve().parent.parent
 
 def deployment(path):
     path=Path(path).resolve();data=json.loads(path.read_text())
-    if set(data)-{'count','region','size','fleet','drive','watch_file'}:raise ValueError('Unknown deploy.json setting')
+    if set(data)-{'count','region','size','fleet','drive','watch_file','monitoring'}:raise ValueError('Unknown deploy.json setting')
     count=data.get('count',10)
     if isinstance(count,bool) or not isinstance(count,int) or not 1<=count<=10:raise ValueError('count must be 1..10')
     for key,default in [('region','sgp1'),('size','s-4vcpu-8gb'),('fleet','current')]:
         data.setdefault(key,default)
         if not isinstance(data[key],str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}',data[key]):raise ValueError('Invalid '+key)
+    data.setdefault('monitoring',True)
+    if not isinstance(data['monitoring'],bool):raise ValueError('monitoring must be true or false')
     data.setdefault('drive',True)
     if not isinstance(data['drive'],bool):raise ValueError('drive must be true or false')
     watch_name=data.get('watch_file','cnc-drive-settings.json')
@@ -74,8 +76,11 @@ def deploy(path,dry_run=False):
         drive.refresh(saved)  # Check authorization before creating charged VPSs.
         private_json(drive.SETTINGS,{'enabled':True,'profile':str(google)})
         private_json(drive.WATCH_SETTINGS,watch)
+    if plan['monitoring']:
+        from worker_snmp import ensure_client
+        ensure_client()
     token=ensure_token();key=ssh_key()
-    state=cloud.provision(cloud.DigitalOcean(token),Path(plan['state_file']),key,plan['count'],plan['region'],plan['size'])
+    state=cloud.provision(cloud.DigitalOcean(token),Path(plan['state_file']),key,plan['count'],plan['region'],plan['size'],monitoring=plan['monitoring'])
     if plan['drive']:drive.restore_if_enabled(profile(SUPPORT/'workers.json'),update_watch=True)
     print('Ready: '+str(len(state['nodes']))+' workers. Termius/SecureCRT exports are in Downloads/CNC Workers.',flush=True)
 
@@ -86,7 +91,7 @@ def call(script,*args):
 
 def menu():
     while True:
-        print('\nCNC Workers\n1) Deploy/update using deploy.json + cnc-drive-settings.json\n2) Apply folder/combine JSON to current workers\n3) Preview JSON settings\n4) Worker SSH status\n5) Drive status\n6) Split/copy a file\n7) Termius + SecureCRT CSV\n8) Connect Google Drive\n0) Exit')
+        print('\nCNC Workers\n1) Deploy/update using deploy.json + cnc-drive-settings.json\n2) Apply folder/combine JSON to current workers\n3) Preview JSON settings\n4) Worker SSH status\n5) Drive status\n6) Split/copy a file\n7) Termius + SecureCRT CSV\n8) Connect Google Drive\n9) Traffic dashboard (Mac UI)\n10) Install/repair SNMP monitoring service\n0) Exit')
         try:choice=input('Choice: ').strip()
         except EOFError:return
         try:
@@ -101,6 +106,8 @@ def menu():
                 call('worker_fleet.py','send',filename,*(['--split'] if split else []))
             elif choice=='7':call('worker_fleet.py','termius')
             elif choice=='8':call('worker_drive.py','connect')
+            elif choice=='9':call('worker_traffic.py','start')
+            elif choice=='10':call('worker_snmp.py')
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:print('CNC Workers: '+str(error))
 
 

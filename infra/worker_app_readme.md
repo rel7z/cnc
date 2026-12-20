@@ -103,3 +103,37 @@ PYTHONPATH=infra python3 -m unittest infra/test_worker_password.py infra/test_wo
 Tes uploader/combine memakai backend rclone lokal dan direktori temporary,
 tanpa akses Google maupun worker produksi. Jika rclone belum ada, tes khusus
 backend lokal dilewati.
+
+## Traffic UI di Mac
+
+Buka **Traffic.command** untuk satu UI: total download/upload semua VPS, grafik
+10 menit, rincian per worker, filter, urutan traffic tertinggi, dan satuan MB/s
+atau Mbps. UI hanya bind ke localhost; port awal 8765 dan otomatis berpindah jika
+sedang dipakai. Membuka launcher lagi memakai proses yang sudah berjalan.
+
+Monitoring dipasang otomatis pada deploy berikutnya (`monitoring` default true
+pada `deploy.json`). Agent memakai satu service `snmpd` per worker, enabled saat
+boot, restart otomatis, SNMPv3 SHA-256/AES authPriv read-only di UDP 161. Password
+monitoring acak disimpan privat di application support, bukan Git atau UI.
+SNMP v1/v2 community tidak dipasang. Trafik live dibaca dari counter interface
+rute default melalui satu sampler read-only; cache sampler satu detik.
+
+```sh
+python3 infra/worker_snmp.py                 # install/repair agents
+python3 infra/worker_traffic.py install       # Mac login service + auto restart
+python3 infra/worker_traffic.py start         # open UI / reuse instance
+python3 infra/worker_traffic.py stop          # stop Mac UI, leave VPS agents on
+```
+
+Mac memantau lewat SNMP langsung, tanpa tunnel atau sesi SSH terus-menerus.
+SSH hanya dipakai saat memasang agent. Jika ada firewall provider tambahan,
+UDP 161 harus dapat dicapai dari Mac. Kredensial SNMPv3 tetap diperlukan untuk
+membaca metrics. Service dan antrean kerja lain tidak direstart oleh installer.
+
+RX adalah data masuk ke VPS; TX adalah data keluar. Angka mencakup seluruh
+service yang melewati interface utama, bukan detail per program. Transfer di
+UI dihitung sejak monitor mulai; histori grafik ada di memori dan direset saat
+proses monitor restart. Counter reset/reboot diberi baseline baru tanpa spike.
+Worker yang terputus ditandai stale/offline; agregat rate menghitung worker yang
+mengirim data fresh. Ketika Mac mati, agent VPS tetap hidup tetapi UI tidak
+mengumpulkan histori baru. Timestamp UI memakai WIB.

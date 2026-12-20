@@ -49,10 +49,13 @@ def install_profile(state,key):
  return profile
 
 
-def provision(api,state_path,key,count=10,region='sgp1',size='s-4vcpu-8gb',password_login=True):
+def provision(api,state_path,key,count=10,region='sgp1',size='s-4vcpu-8gb',password_login=True,monitoring=True):
  if password_login:
   from worker_password import ensure_password
   password_file=ensure_password()
+ if monitoring:
+  from worker_snmp import ensure_client
+  ensure_client()
  state_path=Path(state_path);state_path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
  with state_path.with_suffix('.lock').open('a') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -104,6 +107,10 @@ def provision(api,state_path,key,count=10,region='sgp1',size='s-4vcpu-8gb',passw
   if password_login:
    from worker_password import apply_fleet
    apply_fleet(profile,password_file)
+   profile=dict(profile,password_file=str(password_file),auth_mode='password')
+  if monitoring:
+   from worker_snmp import install_fleet
+   install_fleet(profile)
   return state
 
 

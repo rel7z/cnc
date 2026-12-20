@@ -292,3 +292,30 @@ with no Google or worker connections:
 ```sh
 PYTHONPATH=infra python3 -m unittest infra/test_worker_drive_combine.py infra/test_worker_drive.py infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
 ```
+
+## Dedicated traffic UI
+
+Open **Traffic.command** or the Traffic option in CNC Workers. It displays a
+single Mac-local dashboard with aggregate RX/TX, a rolling 10-minute graph,
+per-worker rates, transfer totals, search/sort and byte/bit units. The UI binds
+only to loopback, defaults to port 8765 and selects another port if occupied.
+It never exposes SSH passwords or SNMP credentials through its API.
+
+Workers run one managed `snmpd` service with encrypted, authenticated SNMPv3
+read-only access on UDP 161. A one-second-cache extend sampler reads the default
+route's Linux interface counters directly; loopback/bridge counters are not
+summed again. The Mac polls every two seconds over SNMP, not persistent SSH.
+SNMP v1/v2 communities and write access are not configured. Private credentials
+live in application support; installers transfer them through verified SSH.
+`monitoring` defaults to true on provisioning and can be explicitly disabled in
+`deploy.json`. Provider firewalls must permit the monitoring path to UDP 161.
+
+`worker_traffic.py install` installs the Mac login/auto-restart service.
+`worker_traffic.py start` opens/reuses the UI. `worker_traffic.py stop` stops only
+the Mac monitor; worker SNMP agents remain enabled. Samples are considered stale
+after eight seconds or a reported error. Offline rates are unavailable rather
+than false zeroes; aggregate rates include fresh workers only. Reboots/counter
+resets rebase the rates, and repeated cached samples do not reset live rates.
+Transfer totals begin with the monitor's initial baseline; history is bounded
+in-memory and resets when the monitor process restarts. Display timestamps use
+Asia/Jakarta. The monitor reports interface traffic, not per-process attribution.

@@ -4,5 +4,6 @@
   "size": "s-4vcpu-8gb",
   "fleet": "current",
   "drive": true,
-  "watch_file": "cnc-drive-settings.json"
+  "watch_file": "cnc-drive-settings.json",
+  "monitoring": true
 }

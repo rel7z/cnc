@@ -10,7 +10,7 @@ import package_workers as package
 class AppTests(unittest.TestCase):
     def config(self,root,count=10):
         watch=root/'watch.json';watch.write_text(json.dumps({'sources':[{'directory':'/root/hasil','include':['*.txt']}]}))
-        deploy=root/'deploy.json';deploy.write_text(json.dumps({'count':count,'region':'sgp1','size':'s-4vcpu-8gb','fleet':'test','drive':True,'watch_file':'watch.json'}))
+        deploy=root/'deploy.json';deploy.write_text(json.dumps({'count':count,'region':'sgp1','size':'s-4vcpu-8gb','fleet':'test','drive':True,'monitoring':False,'watch_file':'watch.json'}))
         return deploy
     def test_preview_does_not_request_credentials_or_mutate_servers(self):
         with tempfile.TemporaryDirectory() as d:
