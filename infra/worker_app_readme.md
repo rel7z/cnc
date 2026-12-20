@@ -77,8 +77,16 @@ python3 infra/worker_fleet.py resume TRANSFER_ID
 python3 infra/worker_fleet.py termius
 ```
 
-CSV Termius dan SecureCRT ada di `~/Downloads/CNC Workers/`. Pilih identity SSH
-tersimpan ketika mengimpor host. Menu juga menyediakan cek koneksi dan Drive.
+CSV Termius dan SecureCRT ada di `~/Downloads/CNC Workers/`.
+
+Untuk Termius: **Hosts → New Host ▾ → Import → CSV → Skip download**, pilih
+`cnc-workers.csv`, lalu **Continue**. Header mengikuti template Termius persis:
+`Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password`. Protocol berisi
+`ssh`; Password kosong karena VPS ini memakai SSH key. Pilih identity SSH
+tersimpan untuk group CNC Workers setelah impor. Jangan pilih sumber SecureCRT
+untuk CSV Termius; sumber SecureCRT pada Termius meminta file XML.
+
+Menu juga menyediakan cek koneksi dan Drive.
 
 ## Tests
 

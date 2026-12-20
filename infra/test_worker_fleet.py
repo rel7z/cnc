@@ -70,7 +70,12 @@ class FileDistributionTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    profile={'workers':[{'alias':'worker-1','address':'203.0.113.1','username':'root','port':22,'identity_file':'/private/key path'}]}
    with contextlib.redirect_stdout(io.StringIO()):fleet.export_termius(profile,d)
-   csv=(Path(d)/'cnc-workers.csv').read_text();self.assertIn('CNC Workers',csv);self.assertNotIn('Password',csv)
+   import csv as csv_reader
+   with (Path(d)/'cnc-workers.csv').open(newline='') as stream:
+    rows=csv_reader.DictReader(stream)
+    self.assertEqual(rows.fieldnames,['Groups','Label','Tags','Hostname/IP','Protocol','Port','Username','Password'])
+    records=list(rows)
+   self.assertEqual(records,[{'Groups':'CNC Workers','Label':'worker-1','Tags':'','Hostname/IP':'203.0.113.1','Protocol':'ssh','Port':'22','Username':'root','Password':''}])
    securecrt=(Path(d)/'cnc-workers-securecrt.csv').read_text();self.assertIn('session_name,hostname,protocol,port,username,folder,emulation',securecrt);self.assertIn('SSH2',securecrt);self.assertNotIn('password',securecrt.lower())
    self.assertIn('IdentityFile "/private/key path"',(Path(d)/'cnc-workers.sshconfig').read_text())
 

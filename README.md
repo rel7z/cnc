@@ -50,9 +50,11 @@ not prove they are online; `status` reports actual connection failures.
 - `cnc-workers.sshconfig`: SSH hosts and local identity-file references, with no
   private key bytes or passwords embedded.
 
-Import the SSH config or CSV into Termius. If CSV column mapping is requested,
-map Address to the host address and Group to **CNC Workers**. Choose the saved
-SSH identity or password for that group. Open the workers in one Workspace,
+Import the CSV in Termius through **Hosts → New Host ▾ → Import → CSV →
+Skip download**, choose `cnc-workers.csv`, then **Continue**. Its exact template
+columns are `Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password`, with
+protocol `ssh`. Passwords are left blank for these key-authenticated workers.
+Choose the saved SSH identity for the **CNC Workers** group. Open the workers in one Workspace,
 then turn on **Broadcast** to send the same input to those sessions. Save that
 Workspace as a template for next time.
 

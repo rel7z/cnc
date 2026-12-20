@@ -202,8 +202,8 @@ def export_termius(profile,directory):
  directory=Path(directory).expanduser();directory.mkdir(parents=True,exist_ok=True)
  csv_path=directory/'cnc-workers.csv';ssh_path=directory/'cnc-workers.sshconfig'
  with csv_path.open('w',newline='') as stream:
-  writer=csv.DictWriter(stream,fieldnames=['Label','Address','Username','Port','Protocol','Group']);writer.writeheader()
-  for w in profile['workers']:writer.writerow(dict(Label=w['alias'],Address=w['address'],Username=w['username'],Port=w['port'],Protocol='SSH',Group='CNC Workers'))
+  writer=csv.DictWriter(stream,fieldnames=['Groups','Label','Tags','Hostname/IP','Protocol','Port','Username','Password']);writer.writeheader()
+  for w in profile['workers']:writer.writerow({'Groups':'CNC Workers','Label':w['alias'],'Tags':'','Hostname/IP':w['address'],'Protocol':'ssh','Port':w['port'],'Username':w['username'],'Password':''})
  with ssh_path.open('w') as stream:
   for w in profile['workers']:
    stream.write('Host '+w['alias']+'\n  HostName '+w['address']+'\n  User '+w['username']+'\n  Port '+str(w['port'])+'\n')
