@@ -58,8 +58,9 @@ def cycle(config, run=subprocess.run):
         snap=snapshot(source,state)
         if snap is None:continue
         try:
-            target='cnc:'+config['destination'].rstrip('/')+'/'+relative
+            target='cnc:'+config.get('remote_path',config['destination']).rstrip('/')+'/'+relative
             command=[config.get('rclone','/usr/bin/rclone'),'--config',str(conf),'copyto',str(snap),target,'--checksum','--retries','3','--low-level-retries','3','--contimeout','15s','--timeout','2m','--stats','0','--log-level','ERROR']
+            if config.get('drive_folder_id'):command+=['--drive-root-folder-id',config['drive_folder_id']]
             try:
                 response=run(command,capture_output=True,text=True,timeout=600)
                 if response.returncode:

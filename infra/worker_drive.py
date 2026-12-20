@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One-time Google authorization and automatic rclone provisioning for workers."""
-import argparse, concurrent.futures, configparser, hashlib, http.server, io, json, os, secrets, shlex, shutil, subprocess, threading, time, urllib.parse, urllib.request, urllib.error, webbrowser
+import argparse, concurrent.futures, configparser, fcntl, hashlib, http.server, io, json, os, secrets, shlex, shutil, subprocess, threading, time, urllib.parse, urllib.request, urllib.error, webbrowser
 from pathlib import Path
 from worker_fleet import SUPPORT, private_json, profile, remote, options, environment
 
@@ -57,9 +57,32 @@ def rclone_config(saved,token):
     out=io.StringIO();cfg.write(out);return out.getvalue()
 
 
-def worker_settings(inventory,worker):
+def prepare_folder(saved,inventory,token):
+    """Create the shared parent once, then pin its ID for every worker."""
+    def api(path,payload=None):
+        headers={'Authorization':'Bearer '+token['access_token']}
+        if payload is not None:headers['Content-Type']='application/json'
+        request=urllib.request.Request('https://www.googleapis.com/drive/v3/'+path,data=json.dumps(payload).encode() if payload is not None else None,headers=headers)
+        with urllib.request.urlopen(request,timeout=30) as response:return json.load(response)
+    def folder(parent,name):
+        query="trashed=false and mimeType='application/vnd.google-apps.folder' and name='"+name.replace("'","\\'")+"' and '"+parent+"' in parents"
+        rows=api('files?'+urllib.parse.urlencode({'q':query,'fields':'files(id,createdTime)','pageSize':1000}))['files']
+        if rows:return min(rows,key=lambda row:(row.get('createdTime',''),row['id']))['id']
+        return api('files',{'name':name,'mimeType':'application/vnd.google-apps.folder','parents':[parent]})['id']
+    SUPPORT.mkdir(parents=True,exist_ok=True,mode=0o700)
+    with (SUPPORT/'drive-folders.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        base=folder(saved.get('parent_folder_id') or 'root','CNC Workers')
+        ident=folder(base,inventory.get('fleet_id','workers'))
+        private_json(SUPPORT/'drive-root.json',{'folder_id':ident,'base_id':base,'url':'https://drive.google.com/drive/folders/'+ident})
+        return ident
+
+
+def worker_settings(inventory,worker,folder_id=None):
     fleet=inventory.get('fleet_id','workers')
-    return {'rclone':'/usr/bin/rclone','rclone_config':'/etc/cnc-drive/rclone.conf','state_root':'/var/lib/cnc-drive','destination':'CNC Workers/'+fleet+'/'+worker['alias'],'sources':[{'directory':'/root','include':['wordpress.txt']},{'directory':'/root/outputs','include':['*.txt'],'prefix':'outputs'}]}
+    settings={'rclone':'/usr/bin/rclone','rclone_config':'/etc/cnc-drive/rclone.conf','state_root':'/var/lib/cnc-drive','destination':'CNC Workers/'+fleet+'/'+worker['alias'],'sources':[{'directory':'/root','include':['wordpress.txt']},{'directory':'/root/outputs','include':['*.txt'],'prefix':'outputs'}]}
+    if folder_id:settings.update(drive_folder_id=folder_id,remote_path=worker['alias'])
+    return settings
 
 
 INSTALL='''import json,sys,os,subprocess,time,shutil,tempfile
@@ -77,7 +100,13 @@ for path,content,mode in [('/opt/cnc-drive/worker_drive_agent.py',p['agent'],0o7
  q=Path(path)
  if q.is_symlink():raise RuntimeError('Symlink configuration refused')
  if q.exists():
-  if path.endswith('worker.json'):continue
+  if path.endswith('worker.json'):
+   old=json.loads(q.read_text())
+   if old.get('destination')==p['settings']['destination']:
+    for key in ['drive_folder_id','remote_path']:
+     if key in p['settings']:old[key]=p['settings'][key]
+   content=json.dumps(old)
+   if q.read_text()==content:continue
   if q.read_text()==content:continue
   backup.mkdir(parents=True,exist_ok=True,mode=0o700);shutil.copy2(q,backup/q.name)
  fd,name=tempfile.mkstemp(prefix='.install-',dir=q.parent)
@@ -90,10 +119,10 @@ print(json.dumps({'installed':True,'credentials':bool(p.get('credentials')),'ser
 '''
 
 
-def deploy(inventory, credentials=None):
+def deploy(inventory, credentials=None, folder_id=None):
     agent=Path(__file__).with_name('worker_drive_agent.py').read_text()
     def install(worker):
-        payload={'agent':agent,'unit':UNIT,'settings':worker_settings(inventory,worker),'credentials':credentials}
+        payload={'agent':agent,'unit':UNIT,'settings':worker_settings(inventory,worker,folder_id),'credentials':credentials}
         command=['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(INSTALL)]
         try:
             result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=600,env=environment())
@@ -115,9 +144,11 @@ def restore_if_enabled(inventory):
     settings=json.loads(SETTINGS.read_text())
     if not settings.get('enabled'):return False
     saved=json.loads(Path(settings['profile']).read_text())
-    try:credentials=rclone_config(saved,refresh(saved))
+    folder_id=None
+    try:
+        token=refresh(saved);folder_id=prepare_folder(saved,inventory,token);credentials=rclone_config(saved,token)
     except RuntimeError:credentials=None
-    deploy(inventory,credentials)
+    deploy(inventory,credentials,folder_id)
     if not credentials:raise RuntimeError('Worker Drive service installed; Google consent required before deployment is Drive-ready')
     return True
 
@@ -172,7 +203,8 @@ def authorize(profile_path,inventory):
         if not event.wait(900):raise RuntimeError('Google login timed out; reconnect when ready')
     finally:server.shutdown();server.server_close();(SUPPORT/'drive-connect.json').unlink(missing_ok=True)
     if outcome.get('error'):raise RuntimeError(outcome['error'])
-    deploy(inventory,rclone_config(saved,outcome['token']))
+    folder_id=prepare_folder(saved,inventory,outcome['token'])
+    deploy(inventory,rclone_config(saved,outcome['token']),folder_id)
     print('Drive credentials installed on every worker.',flush=True)
 
 

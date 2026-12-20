@@ -45,10 +45,19 @@ class DriveTests(unittest.TestCase):
             root=Path(d);settings=root/'drive.json';google=root/'google.json';google.write_text('{}');settings.write_text(json.dumps({'enabled':True,'profile':str(google)}))
             with patch.object(drive,'SETTINGS',settings),patch.object(drive,'refresh',side_effect=RuntimeError('login required')),patch.object(drive,'deploy') as deploy:
                 with self.assertRaises(RuntimeError):drive.restore_if_enabled({'workers':[]})
-                deploy.assert_called_once_with({'workers':[]},None)
+                deploy.assert_called_once_with({'workers':[]},None,None)
     def test_worker_destinations_are_distinct(self):
         inventory={'fleet_id':'fleet'}
         one=drive.worker_settings(inventory,{'alias':'worker-01'});two=drive.worker_settings(inventory,{'alias':'worker-02'})
         self.assertNotEqual(one['destination'],two['destination']);self.assertIn('Restart=always',drive.UNIT);self.assertIn('WantedBy=multi-user.target',drive.UNIT)
+
+    def test_folder_id_pins_shared_parent_and_preserves_worker_isolation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);cfg=self.fixture(root);cfg.update(drive_folder_id='FOLDER',remote_path='worker-01')
+            calls=[]
+            def run(args,**kwargs):calls.append(args);return subprocess.CompletedProcess(args,0,'','')
+            agent.cycle(cfg,run)
+            self.assertEqual(calls[0][calls[0].index('--drive-root-folder-id')+1],'FOLDER')
+            self.assertIn('cnc:worker-01/wordpress.txt',calls[0])
 
 if __name__=='__main__':unittest.main()

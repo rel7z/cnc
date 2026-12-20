@@ -168,7 +168,9 @@ restart. Uploads keep running when the Mac is off. The default sources are:
 
 The destination is `CNC Workers/<fleet-id>/<worker-alias>/` within the saved
 Drive folder, with output files under `outputs/`. Workers do not overwrite each
-other's files. Additional explicit source directories/patterns can be set in
+other's files. The shared parent is created once and pinned by Drive folder ID
+to prevent simultaneous workers creating duplicate parent folders. Additional
+explicit source directories/patterns can be set in
 `/etc/cnc-drive/worker.json`; re-provisioning preserves this configuration.
 Symlinks and subdirectories are excluded. Unlisted root files are not uploaded.
 
