@@ -1,0 +1,91 @@
+# CNC Workers
+
+Program mandiri untuk deploy worker DigitalOcean, membagi file, upload Google
+Drive, dan combine hasil. Semua file program ada dalam satu folder.
+
+1. Edit **deploy.json** untuk jumlah worker, region, dan ukuran VPS.
+2. Edit **cnc-drive-settings.json** untuk folder/file yang dipantau dan combine.
+3. Klik dua kali **Deploy.command**, atau buka **CNC Workers.command**.
+
+**Apply-Settings.command** menerapkan JSON folder/combine ke worker yang sudah
+ada. **Deploy.command** melakukan provisioning dan menerapkan JSON yang sama.
+Keduanya menjalankan perubahan ketika dibuka; menu Preview tidak mengubah server.
+
+## Folder dan combine
+
+```json
+{
+  "sources": [
+    {"directory": "/root/hasil", "include": ["*.txt"], "prefix": "hasil"},
+    {"directory": "/root/output", "include": ["x.txt"], "rename": {"x.txt": "apalah.txt"}}
+  ],
+  "combine": {
+    "enabled": true,
+    "publisher": "cnc-worker-01",
+    "folder": "Combined",
+    "include": ["*.txt"],
+    "deduplicate": false
+  }
+}
+```
+
+Folder harus ada di VPS. Hanya file langsung dalam folder yang dipantau, tanpa
+symlink/subfolder. `prefix` menentukan subfolder Drive, bukan folder Linux.
+`rename` mengubah nama upload, tanpa mengganti file lokal. `exclude` dapat
+berisi pola seperti `*.tmp.txt`. Konfigurasi yang bertabrakan ditolak.
+
+Combine berjalan pada satu worker yang dipilih, menggabungkan file bernama sama
+dari semua worker menjadi `Combined/<nama-file>`. Original tetap disimpan.
+`deduplicate: true` menghapus baris sama dengan SQLite di disk. Setiap siklus
+membangun ulang hasil; retry tidak menambahkan isi berulang. Jika pengambilan
+dari satu worker gagal, hasil lama dipertahankan. Jika publisher mati, upload
+original tetap berjalan; combine menunggu publisher pulih/diganti.
+
+## Deploy dan credential
+
+Dibutuhkan Python 3, OpenSSH, dan rclone (pada Mac tersedia melalui Homebrew).
+Deploy memasang rclone lokal jika Homebrew tersedia, memakai key SSH tersimpan
+atau membuat key baru, dan memasang uploader di VPS. Token DigitalOcean hanya
+diminta jika belum tersimpan. Google memakai profil privat yang telah dihubungkan
+sekali. Profil Google yang belum ada atau izinnya habis harus dipulihkan/login
+sebelum deploy; program tidak menjanjikan akses Google yang tak bisa dicabut.
+
+Credential dan runtime tetap di `~/Library/Application Support/CNC Workers/`
+dan profil Google di `~/Library/Application Support/CNC Manager/`, terpisah dari
+folder project/Git. Jangan commit token, key SSH, rclone.conf, atau profil OAuth.
+Pada Mac ini credential sebelumnya otomatis dipakai; cloning ke komputer lain
+memerlukan credential privatnya sendiri.
+
+`fleet: "current"` memakai state fleet yang sama, jadi retry tidak membuat VPS
+ganda. Untuk fleet tambahan, pilih nama `fleet` baru secara eksplisit. VPS lama
+tidak dihapus. Ukuran default 8 GB / 4 vCPU ditawarkan sekitar US$48/node/bulan;
+provisioner menolak plan di atas US$48/node. Sepuluh node sekitar US$480/bulan.
+
+Uploader berjalan dengan systemd pada worker, menyala saat boot dan restart
+setelah proses gagal. Mac boleh mati setelah deploy. File distribusi tetap di
+`/root/<nama-file>`; rollback dipertahankan. Folder Drive dipisahkan per worker
+dan dipin berdasarkan ID agar tidak bertabrakan.
+
+## Terminal
+
+```sh
+python3 infra/worker_app.py preview
+python3 infra/worker_app.py deploy
+python3 infra/worker_drive.py configure --watch-file cnc-drive-settings.json
+python3 infra/worker_fleet.py send /path/wordpress.txt --split
+python3 infra/worker_fleet.py resume TRANSFER_ID
+python3 infra/worker_fleet.py termius
+```
+
+CSV Termius dan SecureCRT ada di `~/Downloads/CNC Workers/`. Pilih identity SSH
+tersimpan ketika mengimpor host. Menu juga menyediakan cek koneksi dan Drive.
+
+## Tests
+
+```sh
+PYTHONPATH=infra python3 -m unittest infra/test_worker_app.py infra/test_worker_drive_combine.py infra/test_worker_drive.py infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
+```
+
+Tes uploader/combine memakai backend rclone lokal dan direktori temporary,
+tanpa akses Google maupun worker produksi. Jika rclone belum ada, tes khusus
+backend lokal dilewati.

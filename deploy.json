@@ -1,0 +1,8 @@
+{
+  "count": 10,
+  "region": "sgp1",
+  "size": "s-4vcpu-8gb",
+  "fleet": "current",
+  "drive": true,
+  "watch_file": "cnc-drive-settings.json"
+}

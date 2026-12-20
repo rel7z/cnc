@@ -81,6 +81,21 @@ Legacy CNC source remains available in this branch for reference; the worker
 launcher does not start its controller or private processor programs.
 
 
+## Standalone Desktop application
+
+All standalone source and editable JSON files can be packaged without the
+legacy repository:
+
+```sh
+python3 infra/package_workers.py "$HOME/Desktop/CNC Workers"
+```
+
+Edit `deploy.json` and `cnc-drive-settings.json`, then open `Deploy.command`.
+Open `Apply-Settings.command` to apply only the Drive/watch settings.
+`python3 infra/worker_app.py preview` validates without cloud calls. Packaging
+uses an explicit source allowlist and preserves already-edited package JSON.
+Private credentials remain in application support, outside the project.
+
 ## Ten workers and en-micro input
 
 The workers-only launcher also provisions/resumes ten DigitalOcean Ubuntu 24.04
@@ -139,7 +154,7 @@ PYTHONPATH=infra python3 -m unittest infra/test_worker_fleet.py infra/test_worke
 
 ## Independent Google Drive uploaders
 
-Run menu **11** once, or `python3 infra/worker_drive.py connect`, and complete
+Run menu **8** once, or `python3 infra/worker_drive.py connect`, and complete
 Google consent with the saved CNC Google account. During connection,
 `http://localhost:8080/drive-connect` opens the same authorization flow. The
 saved preferred account is used as a login hint, and a different account is
@@ -234,7 +249,7 @@ python3 infra/worker_drive.py configure --watch-file infra/worker-drive-watch.ex
 python3 infra/worker_drive.py configure --watch-file /path/to/your-watch.json --apply
 ```
 
-The same commands are available as menu 13 (preview) and 14 (apply) in
+The same commands are available as menu 3 (preview) and 2 (apply) in
 **CNC Workers.command**. A saved watch template becomes the default for new
 workers. Ordinary re-provisioning preserves existing per-worker watch settings;
 only explicit configure/apply replaces them. For a quick change on one existing
