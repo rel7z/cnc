@@ -78,3 +78,56 @@ Tests cover equal splitting, byte preservation, stable file retention, rollback,
 corrupt uploads, symlink rejection, partial failure/resume and Termius exports.
 Legacy CNC source remains available in this branch for reference; the worker
 launcher does not start its controller or private processor programs.
+
+
+## Ten workers and en-micro input
+
+The workers-only launcher also provisions/resumes ten DigitalOcean Ubuntu 24.04
+workers in Singapore, each 8 GB / 4 vCPU (`s-4vcpu-8gb`). The quoted price is
+$48 per worker per month, or $480 for ten, before taxes. It uses the existing
+local CNC Manager SSH key and creates no controller or scanning service.
+
+```sh
+python3 infra/worker_fleet_do.py
+python3 infra/en_micro_source.py --send
+```
+
+Keep the DigitalOcean token in the private `digitalocean-token` file under the
+local CNC Workers support directory. The saved en-micro key stays in CNC
+Manager's private `en-micro-key` file; neither secret belongs in Git. Use
+`--token-file`, `--key-file`, or `--key` for different private credential paths.
+
+Provisioning saves its unique fleet tag before submitting creation. Re-running
+with the same state reconciles the same servers, including a lost API response;
+it does not silently create another fleet. A distinct deployment requires an
+explicit new `--state` path. Existing unrelated Droplets are never removed.
+SSH host keys are pinned on the initial connection to the new fleet. Local
+`.ssh/config` receives an Include for the fleet, and Termius imports are updated.
+
+The bulk importer requires an Owner en-micro key. It requests WordPress records
+with HTTP 200 via the documented CSV endpoint. CSV exports are capped at
+100,000 records and have no documented next cursor, so it continues backwards
+using the oldest returned `last_seen` as the next exclusive `until` boundary.
+A non-advancing boundary stops safely. This collects a subset: timestamps shared
+by records at a boundary can omit records, so it does not promise an exhaustive
+export. Overlapping results are deduplicated by canonical hostname in SQLite.
+The importer uses en-micro's observations, without a new live scan of the sites.
+
+The default is exactly 3,000,000 unique hosts in received order, producing ten
+disjoint files of 300,000 URLs, all retained as `/root/wordpress.txt`. Add
+`--order shuffle --root /path/to/new-source` to mix the complete collection
+before splitting. Stored random sort keys keep that shuffle stable on restart.
+Neither mode is a statistically uniform sample of the provider's full database.
+
+Progress survives a restart in `sources/wordpress-3m-sequential/state.sqlite`.
+Re-running resumes committed exports with the same output order. Interrupted
+downloads are retried. If fewer than the target are available, no undersized
+master file is published. Failed SSH delivery is resumed with
+`worker_fleet.py resume TRANSFER_ID`.
+
+Tests for provisioning recovery, API export recovery, global deduplication,
+shuffle stability, equal splitting, retained input and rollback:
+
+```sh
+PYTHONPATH=infra python3 -m unittest infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
+```

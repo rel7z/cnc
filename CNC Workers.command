@@ -11,6 +11,8 @@ while true; do
   echo '6) Execute a command on all workers'
   echo '7) Export worker hosts for Termius'
   echo '8) Resume a transfer'
+  echo '9) Provision/resume 10 DigitalOcean workers (8 GB / 4 vCPU)'
+  echo '10) Export 3 million WordPress URLs and spread 300k each'
   echo '0) Exit'
   read 'choice?Choice: ' || exit 0
   case "$choice" in
@@ -21,6 +23,8 @@ while true; do
     6) read 'worker_command?Command for ALL workers: ' || continue; python3 infra/worker_fleet.py exec "$worker_command" ;;
     7) python3 infra/worker_fleet.py termius ;;
     8) read 'transfer_id?Transfer ID: ' || continue; python3 infra/worker_fleet.py resume "$transfer_id" ;;
+    9) python3 infra/worker_fleet_do.py ;;
+    10) python3 infra/en_micro_source.py --send ;;
     0) exit 0 ;;
   esac
  done
