@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Resume en-micro CSV time windows and distribute unique URL lists over SSH."""
-import argparse, csv, fcntl, hashlib, ipaddress, json, os, shutil, sqlite3, time
+import argparse, csv, fcntl, hashlib, io, ipaddress, json, os, shutil, sqlite3, time
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from worker_fleet import SUPPORT, private_json, profile, distribute
@@ -32,12 +32,19 @@ class Client:
                 time.sleep(2**attempt)
     def account(self):
         with self.request('/auth/me') as response: return json.load(response)
-    def export(self, query, path, until=None):
+    def export(self, query, path, until=None, limit=100000):
         path = Path(path); temporary = path.with_suffix('.part')
         parameters={'q':query,'seen':'last'}
         if until:parameters['until']=until
-        with self.request('/export.csv', parameters) as response, temporary.open('wb') as output:
-            shutil.copyfileobj(response, output, 1024*1024)
+        # An Owner export can stream the full database. Bound consumption to
+        # this collection's remaining need, then close the HTTP response.
+        with self.request('/export.csv', parameters) as response, io.TextIOWrapper(response,encoding='utf-8-sig',newline='') as text, temporary.open('w',encoding='utf-8',newline='') as output:
+            reader=csv.DictReader(text)
+            if not reader.fieldnames:raise ValueError('Empty CSV response')
+            writer=csv.DictWriter(output,fieldnames=reader.fieldnames);writer.writeheader()
+            for number,row in enumerate(reader,1):
+                writer.writerow(row)
+                if number>=limit:break
             output.flush(); os.fsync(output.fileno())
         os.replace(temporary, path)
         return path
@@ -119,7 +126,7 @@ def collect(client, root, target, order='sequential'):
                 page=db.execute('SELECT n,until_time FROM pages WHERE done=0 ORDER BY n LIMIT 1').fetchone()
                 if not page: raise RuntimeError('API export exhausted at '+str(count)+' unique hosts')
                 n,until=page;path=root/('export-'+str(n)+'.csv')
-                if not path.exists():client.export(BASE_QUERY,path,until)
+                if not path.exists():client.export(BASE_QUERY,path,until,target-count+1000)
                 count,rows=ingest(db,path,n,target)
                 print('Unique WordPress URLs: '+format(count,',')+'/'+format(target,',')+' (export '+str(n)+', '+str(rows)+' rows)',flush=True)
                 path.unlink()  # data and next boundary were committed together

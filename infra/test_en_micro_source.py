@@ -1,4 +1,4 @@
-import csv, tempfile, unittest
+import csv, io, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 import en_micro_source as source
@@ -46,7 +46,7 @@ class SourceTests(unittest.TestCase):
             root=Path(d);owner=self
             class Fake:
                 calls=0
-                def export(self,q,path,until=None):
+                def export(self,q,path,until=None,limit=100000):
                     self.calls+=1
                     owner.csv(path,['h'+str(self.calls)+'.example.com','repeat.example.com'],'2026-12-'+str(20-self.calls).zfill(2)+'T00:00:00Z')
             client=Fake()
@@ -59,7 +59,7 @@ class SourceTests(unittest.TestCase):
             root=Path(d);owner=self
             class Fail:
                 calls=0
-                def export(self,q,path,until=None):
+                def export(self,q,path,until=None,limit=100000):
                     self.calls+=1
                     if self.calls>1:raise RuntimeError('en-micro HTTP 429')
                     owner.csv(path,['one.example.com'])
@@ -79,5 +79,13 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM hosts').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT done FROM pages WHERE n=1').fetchone()[0],0)
             db.close()
+
+    def test_unlimited_api_stream_stops_at_requested_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            payload='host,url,status,cms,last_seen\n'+''.join('h'+str(i)+'.example.com,https://h'+str(i)+'.example.com/,200,wordpress,2026-12-19T00:00:00Z\n' for i in range(100))
+            response=io.BytesIO(payload.encode());client=source.Client.__new__(source.Client)
+            with patch.object(client,'request',return_value=response):client.export(source.BASE_QUERY,Path(d)/'test.csv',limit=3)
+            self.assertTrue(response.closed)
+            with (Path(d)/'test.csv').open() as f:self.assertEqual(len(list(csv.DictReader(f))),3)
 
 if __name__=='__main__':unittest.main()

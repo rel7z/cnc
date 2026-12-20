@@ -105,9 +105,12 @@ SSH host keys are pinned on the initial connection to the new fleet. Local
 `.ssh/config` receives an Include for the fleet, and Termius imports are updated.
 
 The bulk importer requires an Owner en-micro key. It requests WordPress records
-with HTTP 200 via the documented CSV endpoint. CSV exports are capped at
-100,000 records and have no documented next cursor, so it continues backwards
-using the oldest returned `last_seen` as the next exclusive `until` boundary.
+with HTTP 200 via the documented CSV endpoint. Response sizes depend on the
+plan and provider defaults. The reader consumes only the remaining required
+rows plus a small validation allowance, then closes the response, including
+when an Owner plan permits a full-database stream. There is no documented CSV
+next cursor, so additional requests continue backwards using the oldest
+returned `last_seen` as the next exclusive `until` boundary.
 A non-advancing boundary stops safely. This collects a subset: timestamps shared
 by records at a boundary can omit records, so it does not promise an exhaustive
 export. Overlapping results are deduplicated by canonical hostname in SQLite.
@@ -126,7 +129,8 @@ master file is published. Failed SSH delivery is resumed with
 `worker_fleet.py resume TRANSFER_ID`.
 
 Tests for provisioning recovery, API export recovery, global deduplication,
-shuffle stability, equal splitting, retained input and rollback:
+shuffle stability, bounded unlimited exports, equal splitting, retained input
+and rollback:
 
 ```sh
 PYTHONPATH=infra python3 -m unittest infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
