@@ -70,19 +70,27 @@ def bounded_command(args,timeout,env=None):
   return result.returncode,tail(stdout),tail(stderr)
 
 
+def password_auth(profile):
+ return profile.get('auth_mode')!='bootstrap' and bool(os.environ.get('CNC_WORKER_PASSWORD') or profile.get('password_file'))
+
+
 def options(profile):
- return ['-F',profile['ssh_config'],*(['-o','PreferredAuthentications=password','-o','NumberOfPasswordPrompts=1'] if os.environ.get('CNC_WORKER_PASSWORD') else []),'-o','BatchMode='+('no' if os.environ.get('CNC_WORKER_PASSWORD') else 'yes'),'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2']
+ return ['-F',profile['ssh_config'],*(['-o','PreferredAuthentications=password','-o','PasswordAuthentication=yes','-o','PubkeyAuthentication=no','-o','IdentityAgent=none','-o','NumberOfPasswordPrompts=1'] if password_auth(profile) else []),'-o','BatchMode='+('no' if password_auth(profile) else 'yes'),'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2']
 
 
-def environment():
+def environment(profile=None):
  env=dict(os.environ)
+ if profile and profile.get('auth_mode')=='bootstrap':env.pop('CNC_WORKER_PASSWORD',None)
+ if profile and profile.get('password_file'):
+  from worker_password import credentials
+  env['CNC_WORKER_PASSWORD']=credentials(profile['password_file'])['password']
  if env.get('CNC_WORKER_PASSWORD'):
   env.update(SSH_ASKPASS=str(Path(__file__).with_name('worker_askpass.py')),SSH_ASKPASS_REQUIRE='force',DISPLAY=env.get('DISPLAY',':0'))
  return env
 
 
 def remote(profile,worker,command,timeout=30):
- code,out,error=bounded_command(['ssh',*options(profile),worker['alias'],command],timeout,environment())
+ code,out,error=bounded_command(['ssh',*options(profile),worker['alias'],command],timeout,environment(profile))
  if code:raise RuntimeError('SSH exit '+str(code)+': '+(error.strip() or out.strip() or 'command failed')[-2000:])
  return out.strip()
 
@@ -154,7 +162,7 @@ def transfer(profile,worker,source,filename,job,sha,previous=None):
   try:
    if remote(profile,worker,check).split()[0]==sha:return previous
   except (RuntimeError,subprocess.TimeoutExpired):pass
- code,_,error=bounded_command(['scp',*options(profile),str(source),worker['alias']+':/root/.cnc-upload-'+job+'.part'],600,environment())
+ code,_,error=bounded_command(['scp',*options(profile),str(source),worker['alias']+':/root/.cnc-upload-'+job+'.part'],600,environment(profile))
  if code:raise RuntimeError('SFTP exit '+str(code)+': '+(error.strip() or 'upload failed')[-2000:])
  payload={'filename':filename,'job':job,'sha256':sha}
  command='python3 -c '+shlex.quote(REMOTE_COMMIT)+' '+shlex.quote(json.dumps(payload))
@@ -201,19 +209,35 @@ def distribute(profile,workers,source,split,jobs,resume=None):
 def export_termius(profile,directory):
  directory=Path(directory).expanduser();directory.mkdir(parents=True,exist_ok=True)
  csv_path=directory/'cnc-workers.csv';ssh_path=directory/'cnc-workers.sshconfig'
- with csv_path.open('w',newline='') as stream:
+ password=''
+ if profile.get('password_file'):
+  from worker_password import credentials
+  password=credentials(profile['password_file'])['password']
+ group='CNC Workers Password' if password else 'CNC Workers'
+ csv_fd=os.open(csv_path,os.O_CREAT|os.O_TRUNC|os.O_WRONLY,0o600)
+ os.fchmod(csv_fd,0o600)
+ with os.fdopen(csv_fd,'w',newline='') as stream:
   writer=csv.DictWriter(stream,fieldnames=['Groups','Label','Tags','Hostname/IP','Protocol','Port','Username','Password']);writer.writeheader()
-  for w in profile['workers']:writer.writerow({'Groups':'CNC Workers','Label':w['alias'],'Tags':'','Hostname/IP':w['address'],'Protocol':'ssh','Port':w['port'],'Username':w['username'],'Password':''})
+  for w in profile['workers']:writer.writerow({'Groups':group,'Label':w['alias'],'Tags':'','Hostname/IP':w['address'],'Protocol':'ssh','Port':w['port'],'Username':w['username'],'Password':password})
  with ssh_path.open('w') as stream:
   for w in profile['workers']:
    stream.write('Host '+w['alias']+'\n  HostName '+w['address']+'\n  User '+w['username']+'\n  Port '+str(w['port'])+'\n')
-   if w.get('identity_file'):stream.write('  IdentityFile '+json.dumps(w['identity_file'])+'\n')
+   if password:stream.write('  PreferredAuthentications password\n  PubkeyAuthentication no\n')
+   elif w.get('identity_file'):stream.write('  IdentityFile '+json.dumps(w['identity_file'])+'\n')
    stream.write('\n')
  securecrt_path=directory/'cnc-workers-securecrt.csv'
  with securecrt_path.open('w',newline='') as stream:
   writer=csv.DictWriter(stream,fieldnames=['session_name','hostname','protocol','port','username','folder','emulation']);writer.writeheader()
   for w in profile['workers']:writer.writerow(dict(session_name=w['alias'],hostname=w['address'],protocol='SSH2',port=w['port'],username=w['username'],folder='CNC Workers',emulation='xterm'))
  for p in (csv_path,ssh_path,securecrt_path):p.chmod(0o600)
+ if directory==Path.home()/'Downloads/CNC Workers' and (Path.home()/'Desktop').is_dir():
+  desktop=Path.home()/'Desktop/termius_import.csv'
+  if desktop.is_symlink():raise ValueError('Refusing to replace a symlink Desktop CSV')
+  fd,temporary=tempfile.mkstemp(prefix='.termius-',dir=desktop.parent)
+  try:
+   with os.fdopen(fd,'wb') as output,csv_path.open('rb') as source:shutil.copyfileobj(source,output);output.flush();os.fsync(output.fileno())
+   os.replace(temporary,desktop)
+  finally:Path(temporary).unlink(missing_ok=True)
  print(str(csv_path));print(str(ssh_path));print(str(securecrt_path))
 
 

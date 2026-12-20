@@ -3,9 +3,9 @@
 import argparse, hashlib, json, os, shutil
 from pathlib import Path
 
-MODULES=('package_workers.py','worker_app_readme.md','worker_app.py','worker_fleet.py','worker_askpass.py','worker_fleet_do.py','en_micro_source.py','worker_drive.py','worker_drive_agent.py','worker_drive_watch.py','worker_drive_combine.py','test_worker_app.py','test_worker_fleet.py','test_worker_fleet_do.py','test_en_micro_source.py','test_worker_drive.py','test_worker_drive_combine.py')
+MODULES=('package_workers.py','worker_app_readme.md','worker_app.py','worker_password.py','test_worker_password.py','worker_fleet.py','worker_askpass.py','worker_fleet_do.py','en_micro_source.py','worker_drive.py','worker_drive_agent.py','worker_drive_watch.py','worker_drive_combine.py','test_worker_app.py','test_worker_fleet.py','test_worker_fleet_do.py','test_en_micro_source.py','test_worker_drive.py','test_worker_drive_combine.py')
 ROOT_FILES=('CNC Workers.command','Deploy.command','Apply-Settings.command','deploy.json','cnc-drive-settings.json')
-IGNORE='__pycache__/\n*.py[cod]\n.DS_Store\n.env\n*.pem\n*.key\nrclone.conf\ndrive-oauth-profile.json\ndigitalocean-token\nworkers.json\nid_ed25519*\nid_rsa*\n*.sqlite*\n*.db*\n*.log\nclient_secret*.json\ndrive-connect.json\nstate/\n'
+IGNORE='__pycache__/\n*.py[cod]\n.DS_Store\n.env\n*.pem\n*.key\nrclone.conf\ndrive-oauth-profile.json\ndigitalocean-token\nworkers.json\nworker-password.json\ntermius_import.csv\ncnc-workers.csv\nid_ed25519*\nid_rsa*\n*.sqlite*\n*.db*\n*.log\nclient_secret*.json\ndrive-connect.json\nstate/\n'
 
 def build(source,destination):
     source=Path(source).resolve();destination=Path(destination).expanduser()

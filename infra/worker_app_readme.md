@@ -45,10 +45,15 @@ original tetap berjalan; combine menunggu publisher pulih/diganti.
 
 Dibutuhkan Python 3, OpenSSH, dan rclone (pada Mac tersedia melalui Homebrew).
 Deploy memasang rclone lokal jika Homebrew tersedia, memakai key SSH tersimpan
-atau membuat key baru, dan memasang uploader di VPS. Token DigitalOcean hanya
+atau membuat key bootstrap internal, mengaktifkan login password, dan memasang
+uploader di VPS. Password root diminta sekali jika belum tersimpan, lalu dipakai
+ulang untuk deployment berikutnya. Login diverifikasi tanpa key. Token DigitalOcean hanya
 diminta jika belum tersimpan. Google memakai profil privat yang telah dihubungkan
 sekali. Profil Google yang belum ada atau izinnya habis harus dipulihkan/login
 sebelum deploy; program tidak menjanjikan akses Google yang tak bisa dicabut.
+
+CSV berisi password dan disimpan dengan izin privat. File password asli di
+`CNC Workers/worker-password.json` tidak masuk project atau Git.
 
 Credential dan runtime tetap di `~/Library/Application Support/CNC Workers/`
 dan profil Google di `~/Library/Application Support/CNC Manager/`, terpisah dari
@@ -82,8 +87,9 @@ CSV Termius dan SecureCRT ada di `~/Downloads/CNC Workers/`.
 Untuk Termius: **Hosts → New Host ▾ → Import → CSV → Skip download**, pilih
 `cnc-workers.csv`, lalu **Continue**. Header mengikuti template Termius persis:
 `Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password`. Protocol berisi
-`ssh`; Password kosong karena VPS ini memakai SSH key. Pilih identity SSH
-tersimpan untuk group CNC Workers setelah impor. Jangan pilih sumber SecureCRT
+`ssh`; Username/Password otomatis diisi dari preferensi privat. Pilih group
+**CNC Workers Password** setelah impor; tidak perlu memilih key. CSV yang sama
+juga diperbarui di `~/Desktop/termius_import.csv`. Jangan pilih sumber SecureCRT
 untuk CSV Termius; sumber SecureCRT pada Termius meminta file XML.
 
 Menu juga menyediakan cek koneksi dan Drive.
@@ -91,7 +97,7 @@ Menu juga menyediakan cek koneksi dan Drive.
 ## Tests
 
 ```sh
-PYTHONPATH=infra python3 -m unittest infra/test_worker_app.py infra/test_worker_drive_combine.py infra/test_worker_drive.py infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
+PYTHONPATH=infra python3 -m unittest infra/test_worker_password.py infra/test_worker_app.py infra/test_worker_drive_combine.py infra/test_worker_drive.py infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
 ```
 
 Tes uploader/combine memakai backend rclone lokal dan direktori temporary,

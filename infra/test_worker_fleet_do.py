@@ -20,11 +20,11 @@ class ProvisionTests(unittest.TestCase):
                     if path.startswith('/droplets'):return {'droplets':self.nodes}
                     raise AssertionError(path)
             api=API();state=root/'state.json'
-            with self.assertRaises(RuntimeError):fleet.provision(api,state,key)
+            with self.assertRaises(RuntimeError):fleet.provision(api,state,key,password_login=False)
             self.assertTrue(json.loads(state.read_text())['submitted']);self.assertEqual(api.creates,1)
             inventory={'ssh_config':'unused','workers':[{'alias':'worker-'+str(i)} for i in range(10)]}
             with patch.object(fleet,'install_profile',return_value=inventory),patch.object(fleet.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'ready','')):
-                resumed=fleet.provision(api,state,key)
+                resumed=fleet.provision(api,state,key,password_login=False)
             self.assertEqual(api.creates,1);self.assertEqual(len(resumed['ssh']),10)
             self.assertTrue(all(v=='ready' for v in resumed['ssh'].values()))
     def test_profile_backup_survives_second_install(self):
@@ -36,5 +36,26 @@ class ProvisionTests(unittest.TestCase):
                 fleet.install_profile(state,root/'key');fleet.install_profile(state,root/'key')
             self.assertEqual(json.loads((support/'workers-before-test.json').read_text()),{'original':True})
             self.assertEqual((root/'.ssh/config').read_text().count('Include '),1)
+
+    def test_default_provision_applies_verified_password_after_bootstrap(self):
+        import worker_password
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);node={'id':1,'name':'one','status':'active','networks':{'v4':[{'type':'public','ip_address':'203.0.113.1'}]}}
+            state=root/'state.json';state.write_text(json.dumps({'id':'fleet','tag':'fixture','count':1,'submitted':True,'nodes':[node]}))
+            inventory={'ssh_config':'fixture','workers':[{'alias':'worker-01'}]}
+            class API:
+                def request(self,*unused):return {'droplets':[node]}
+            with patch.object(fleet,'install_profile',return_value=inventory),patch.object(fleet.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'ready','')),patch.object(worker_password,'ensure_password',return_value=root/'private-password.json') as ensure,patch.object(worker_password,'apply_fleet') as apply:
+                fleet.provision(API(),state,root/'key',count=1)
+            ensure.assert_called_once();apply.assert_called_once_with(inventory,root/'private-password.json')
+    def test_reinstall_preserves_password_auth_for_the_same_nodes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);support=root/'support';support.mkdir()
+            state={'id':'fleet','nodes':[{'id':1,'name':'one','networks':{'v4':[{'type':'public','ip_address':'203.0.113.1'}]}}]}
+            old={'fleet_id':'fleet','workers':[{'droplet_id':1}],'password_file':str(root/'private-password.json'),'auth_mode':'password'}
+            (support/'workers.json').write_text(json.dumps(old))
+            with patch.object(fleet,'SUPPORT',support),patch.object(fleet.Path,'home',return_value=root),patch.object(fleet,'export_termius'):
+                current=fleet.install_profile(state,root/'key')
+            self.assertEqual(current['password_file'],old['password_file']);self.assertEqual(current['auth_mode'],'password')
 
 if __name__=='__main__':unittest.main()

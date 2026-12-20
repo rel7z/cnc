@@ -139,7 +139,7 @@ def deploy(inventory, credentials=None, folder_id=None, update_watch=False):
         payload={'agent':agent,'combiner':combiner,'unit':UNIT,'settings':worker_settings(inventory,worker,folder_id),'credentials':credentials,'update_watch':update_watch}
         command=['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(INSTALL)]
         try:
-            result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=600,env=environment())
+            result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=600,env=environment(inventory))
             if result.returncode:return worker['alias'],{'installed':False,'error':'Worker installation failed (exit '+str(result.returncode)+'); retry setup or check SSH and apt connectivity'}
             return worker['alias'],json.loads(result.stdout)
         except (subprocess.TimeoutExpired,ValueError):return worker['alias'],{'installed':False,'error':'Installation incomplete; retry setup'}

@@ -3,7 +3,7 @@
 import argparse,concurrent.futures,fcntl,json,os,shlex,subprocess,time,urllib.error,urllib.parse,urllib.request
 from pathlib import Path
 from uuid import uuid4
-from worker_fleet import SUPPORT,private_json,export_termius
+from worker_fleet import SUPPORT,private_json,export_termius,options,environment
 
 class DigitalOcean:
  def __init__(self,token_file):self.token=Path(token_file).read_text().strip()
@@ -32,7 +32,11 @@ def install_profile(state,key):
  profile={'ssh_config':str(config),'workers':workers,'fleet_id':state['id']}
  previous=SUPPORT/'workers.json'
  backup=SUPPORT/('workers-before-'+state['id']+'.json')
- if previous.is_file() and not backup.exists():private_json(backup,json.loads(previous.read_text()))
+ if previous.is_file():
+  old=json.loads(previous.read_text())
+  if not backup.exists():private_json(backup,old)
+  if old.get('fleet_id')==state['id'] and {w.get('droplet_id') for w in old.get('workers',[])}=={w['droplet_id'] for w in workers} and old.get('password_file'):
+   profile.update(password_file=old['password_file'],auth_mode='password')
  private_json(previous,profile)
  ssh=Path.home()/'.ssh';ssh.mkdir(mode=0o700,exist_ok=True);personal=ssh/'config'
  if personal.is_symlink():raise RuntimeError('Worker profile ready; add its Include to your symlink-managed SSH config manually')
@@ -45,7 +49,10 @@ def install_profile(state,key):
  return profile
 
 
-def provision(api,state_path,key,count=10,region='sgp1',size='s-4vcpu-8gb'):
+def provision(api,state_path,key,count=10,region='sgp1',size='s-4vcpu-8gb',password_login=True):
+ if password_login:
+  from worker_password import ensure_password
+  password_file=ensure_password()
  state_path=Path(state_path);state_path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
  with state_path.with_suffix('.lock').open('a') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -78,11 +85,13 @@ def provision(api,state_path,key,count=10,region='sgp1',size='s-4vcpu-8gb'):
    print('Provisioning: '+str(sum(n['status']=='active' for n in matches))+'/'+str(state['count']),flush=True);time.sleep(5)
   profile=install_profile(state,key)
   def verify(worker):
-   command=['ssh','-F',profile['ssh_config'],'-o','StrictHostKeyChecking=accept-new','-o','BatchMode=yes','-o','ConnectTimeout=5',worker['alias'],"cloud-init status --wait >/dev/null 2>&1; python3 -c 'import os;assert os.geteuid()==0;print(\"ready\")'"]
+   access=profile if profile.get('password_file') else dict(profile,auth_mode='bootstrap')
+   ssh_options=[v.replace('StrictHostKeyChecking=yes','StrictHostKeyChecking=accept-new') for v in options(access)]
+   command=['ssh',*ssh_options,worker['alias'],"cloud-init status --wait >/dev/null 2>&1; python3 -c 'import os;assert os.geteuid()==0;print(\"ready\")'"]
    until=time.monotonic()+180
    while True:
     try:
-     result=subprocess.run(command,capture_output=True,text=True,timeout=60)
+     result=subprocess.run(command,capture_output=True,text=True,timeout=60,env=environment(access))
      if result.returncode==0:return worker['alias'],'ready'
      reason=result.stderr.strip()[-400:]
     except subprocess.TimeoutExpired:reason='SSH/bootstrap timed out'
@@ -92,6 +101,9 @@ def provision(api,state_path,key,count=10,region='sgp1',size='s-4vcpu-8gb'):
   state['ssh']=ready;private_json(state_path,state)
   for name,status in ready.items():print(name+': '+status,flush=True)
   if any(s!='ready' for s in ready.values()):raise RuntimeError('Some workers still need SSH/bootstrap recovery; their IDs and inputs are preserved')
+  if password_login:
+   from worker_password import apply_fleet
+   apply_fleet(profile,password_file)
   return state
 
 

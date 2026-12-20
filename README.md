@@ -34,11 +34,18 @@ public worker IPs or addresses reachable directly from your workstation.
 Re-run discovery after changing SSH hosts. Select fewer workers with
 `--workers worker-1,worker-2` on `send`, `resume`, `exec`, or `status`.
 
-SSH uses your existing login configuration and verified host keys. For
-password-only workers, provide `CNC_WORKER_PASSWORD` in the invoking process's
-environment; the optional askpass helper passes it directly to OpenSSH. There
-is no password in the source or exported host files. Importing known hosts does
-not prove they are online; `status` reports actual connection failures.
+Worker deployments configure root password login and verify it using a fresh
+SSH connection with public-key authentication explicitly disabled. The password
+is requested only if no saved private preference exists, then reused from
+`CNC Workers/worker-password.json` outside Git. Provisioning retains an internal
+bootstrap/recovery key; Termius users do not need to select that key. Existing
+worker tasks are preserved; SSH settings are reloaded without restarting jobs.
+
+CSV exports contain the saved root password and use private file permissions
+(0600). Keep these generated CSVs private. `workers.json` stores only the private
+password-file path, not its value. Set `CNC_WORKER_PASSWORD` to override authentication
+for a manual invocation. Connection tests never count a public-key fallback as
+a successful password login.
 
 ## Termius: control the workers together
 
@@ -53,8 +60,10 @@ not prove they are online; `status` reports actual connection failures.
 Import the CSV in Termius through **Hosts → New Host ▾ → Import → CSV →
 Skip download**, choose `cnc-workers.csv`, then **Continue**. Its exact template
 columns are `Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password`, with
-protocol `ssh`. Passwords are left blank for these key-authenticated workers.
-Choose the saved SSH identity for the **CNC Workers** group. Open the workers in one Workspace,
+protocol `ssh`. When password login is configured, the group is **CNC Workers Password** and
+Username/Password are populated from the private preference. No SSH key selection
+is required. Key-only profiles keep Password blank. The default export also
+updates `~/Desktop/termius_import.csv`. Open the workers in one Workspace,
 then turn on **Broadcast** to send the same input to those sessions. Save that
 Workspace as a template for next time.
 
