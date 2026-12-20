@@ -1,0 +1,36 @@
+{
+  "sources": [
+    {
+      "directory": "/root",
+      "include": [
+        "wordpress.txt"
+      ],
+      "exclude": [],
+      "prefix": "",
+      "rename": {}
+    },
+    {
+      "directory": "/root/outputs",
+      "include": [
+        "*.txt"
+      ],
+      "exclude": [
+        "*.partial.txt",
+        "*.tmp.txt"
+      ],
+      "prefix": "outputs",
+      "rename": {
+        "x.txt": "apalah.txt"
+      }
+    }
+  ],
+  "combine": {
+    "enabled": false,
+    "publisher": "cnc-worker-01",
+    "folder": "Combined",
+    "include": [
+      "*.txt"
+    ],
+    "deduplicate": false
+  }
+}

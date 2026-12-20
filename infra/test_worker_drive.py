@@ -45,7 +45,7 @@ class DriveTests(unittest.TestCase):
             root=Path(d);settings=root/'drive.json';google=root/'google.json';google.write_text('{}');settings.write_text(json.dumps({'enabled':True,'profile':str(google)}))
             with patch.object(drive,'SETTINGS',settings),patch.object(drive,'refresh',side_effect=RuntimeError('login required')),patch.object(drive,'deploy') as deploy:
                 with self.assertRaises(RuntimeError):drive.restore_if_enabled({'workers':[]})
-                deploy.assert_called_once_with({'workers':[]},None,None)
+                deploy.assert_called_once_with({'workers':[]},None,None,update_watch=False)
     def test_worker_destinations_are_distinct(self):
         inventory={'fleet_id':'fleet'}
         one=drive.worker_settings(inventory,{'alias':'worker-01'});two=drive.worker_settings(inventory,{'alias':'worker-02'})

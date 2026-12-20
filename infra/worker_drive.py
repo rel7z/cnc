@@ -6,6 +6,7 @@ from worker_fleet import SUPPORT, private_json, profile, remote, options, enviro
 
 PROFILE=Path.home()/'Library/Application Support/CNC Manager/drive-oauth-profile.json'
 SETTINGS=SUPPORT/'drive.json'
+WATCH_SETTINGS=SUPPORT/'drive-watch.json'
 CALLBACK='http://localhost:8080/api/config/gdrive/callback'
 UNIT='''[Unit]
 Description=CNC worker independent Google Drive uploader
@@ -81,6 +82,15 @@ def prepare_folder(saved,inventory,token):
 def worker_settings(inventory,worker,folder_id=None):
     fleet=inventory.get('fleet_id','workers')
     settings={'rclone':'/usr/bin/rclone','rclone_config':'/etc/cnc-drive/rclone.conf','state_root':'/var/lib/cnc-drive','destination':'CNC Workers/'+fleet+'/'+worker['alias'],'sources':[{'directory':'/root','include':['wordpress.txt']},{'directory':'/root/outputs','include':['*.txt'],'prefix':'outputs'}]}
+    if WATCH_SETTINGS.exists():
+        from worker_drive_watch import load
+        settings.update(load(WATCH_SETTINGS))
+    aliases=sorted(w['alias'] for w in inventory['workers']) if inventory.get('workers') else [worker['alias']]
+    settings.update(worker_alias=worker['alias'],workers=aliases)
+    if 'combine' in settings:
+        if not settings['combine']['publisher']:settings['combine']['publisher']=aliases[0]
+        if settings['combine']['publisher'] not in aliases:raise ValueError('Combine publisher is not in this worker fleet')
+        if settings['combine']['folder'].split('/')[0] in aliases:raise ValueError('Combined folder must be separate from worker upload folders')
     if folder_id:settings.update(drive_folder_id=folder_id,remote_path=worker['alias'])
     return settings
 
@@ -96,14 +106,17 @@ for directory in ['/etc/cnc-drive','/var/lib/cnc-drive','/opt/cnc-drive','/root/
  if q.is_symlink():raise RuntimeError('Symlink installation refused')
  q.mkdir(parents=True,exist_ok=True,mode=0o700)
 backup=Path('/etc/cnc-drive/backups')/str(time.time_ns())
-for path,content,mode in [('/opt/cnc-drive/worker_drive_agent.py',p['agent'],0o700),('/etc/systemd/system/cnc-drive.service',p['unit'],0o644),('/etc/cnc-drive/worker.json',json.dumps(p['settings']),0o600)]+([('/etc/cnc-drive/rclone.conf',p['credentials'],0o600)] if p.get('credentials') else []):
+for path,content,mode in [('/opt/cnc-drive/worker_drive_agent.py',p['agent'],0o700),('/opt/cnc-drive/worker_drive_combine.py',p['combiner'],0o700),('/etc/systemd/system/cnc-drive.service',p['unit'],0o644),('/etc/cnc-drive/worker.json',json.dumps(p['settings']),0o600)]+([('/etc/cnc-drive/rclone.conf',p['credentials'],0o600)] if p.get('credentials') else []):
  q=Path(path)
  if q.is_symlink():raise RuntimeError('Symlink configuration refused')
  if q.exists():
   if path.endswith('worker.json'):
    old=json.loads(q.read_text())
    if old.get('destination')==p['settings']['destination']:
-    for key in ['drive_folder_id','remote_path']:
+    for key in ['drive_folder_id','remote_path','worker_alias','workers']:
+     if key in p['settings']:old[key]=p['settings'][key]
+   if p.get('update_watch'):
+    for key in ['sources','combine']:
      if key in p['settings']:old[key]=p['settings'][key]
    content=json.dumps(old)
    if q.read_text()==content:continue
@@ -119,10 +132,11 @@ print(json.dumps({'installed':True,'credentials':bool(p.get('credentials')),'ser
 '''
 
 
-def deploy(inventory, credentials=None, folder_id=None):
+def deploy(inventory, credentials=None, folder_id=None, update_watch=False):
     agent=Path(__file__).with_name('worker_drive_agent.py').read_text()
+    combiner=Path(__file__).with_name('worker_drive_combine.py').read_text()
     def install(worker):
-        payload={'agent':agent,'unit':UNIT,'settings':worker_settings(inventory,worker,folder_id),'credentials':credentials}
+        payload={'agent':agent,'combiner':combiner,'unit':UNIT,'settings':worker_settings(inventory,worker,folder_id),'credentials':credentials,'update_watch':update_watch}
         command=['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(INSTALL)]
         try:
             result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=600,env=environment())
@@ -139,7 +153,7 @@ def deploy(inventory, credentials=None, folder_id=None):
     return results
 
 
-def restore_if_enabled(inventory):
+def restore_if_enabled(inventory, update_watch=False):
     if not SETTINGS.exists():return False
     settings=json.loads(SETTINGS.read_text())
     if not settings.get('enabled'):return False
@@ -148,7 +162,7 @@ def restore_if_enabled(inventory):
     try:
         token=refresh(saved);folder_id=prepare_folder(saved,inventory,token);credentials=rclone_config(saved,token)
     except RuntimeError:credentials=None
-    deploy(inventory,credentials,folder_id)
+    deploy(inventory,credentials,folder_id,update_watch=update_watch)
     if not credentials:raise RuntimeError('Worker Drive service installed; Google consent required before deployment is Drive-ready')
     return True
 
@@ -209,7 +223,20 @@ def authorize(profile_path,inventory):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status']);parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    if args.action=='configure':
+        if not args.watch_file:raise ValueError('Choose a JSON watch file with --watch-file')
+        from worker_drive_watch import load
+        watch=load(args.watch_file)
+        aliases=sorted(w['alias'] for w in inventory['workers'])
+        if watch['combine']['publisher'] and watch['combine']['publisher'] not in aliases:raise ValueError('Combine publisher is not in this worker fleet')
+        if watch['combine']['folder'].split('/')[0] in aliases:raise ValueError('Combined folder must be separate from worker upload folders')
+        print(json.dumps(watch,indent=2))
+        if not args.apply:
+            print('Validated only. No local defaults or live workers changed. Add --apply to install later.');return
+        private_json(WATCH_SETTINGS,watch)
+        if not restore_if_enabled(inventory,update_watch=True):raise RuntimeError('Connect Google Drive before applying watch settings')
+        return
     if args.action=='status':
         for worker in inventory['workers']:
             try:print(worker['alias']+': '+remote(inventory,worker,"cat /var/lib/cnc-drive/status.json"))

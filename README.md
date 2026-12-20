@@ -193,3 +193,76 @@ Verify isolated uploader behavior and the distribution suite:
 ```sh
 PYTHONPATH=infra python3 -m unittest infra/test_worker_drive.py infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
 ```
+
+## Configurable watched folders and combined output
+
+These features are prepared in source. Existing deployments do not change until
+an explicit apply/deploy. Start with
+[`infra/worker-drive-watch.example.json`](infra/worker-drive-watch.example.json).
+It is a settings file with no OAuth secrets. Change `sources` to choose multiple
+absolute Linux directories, basename `include`/`exclude` patterns, optional
+Drive `prefix` subfolders and exact filename `rename` mappings. For example:
+
+```json
+{
+  "sources": [
+    {"directory": "/root/hasil", "include": ["*.txt"], "prefix": "hasil"},
+    {"directory": "/root/output", "include": ["x.txt"], "rename": {"x.txt": "apalah.txt"}}
+  ],
+  "combine": {
+    "enabled": true,
+    "publisher": "cnc-worker-01",
+    "folder": "Combined",
+    "include": ["*.txt"],
+    "deduplicate": false
+  }
+}
+```
+
+Directories must already exist or be created by your program. Only direct files
+are watched; subdirectories and symlinks are excluded. A prefix changes the
+Drive subfolder, not the watched Linux directory. Rename applies only to the
+uploaded filename and leaves the local filename intact. Two distinct local
+files mapping to the same Drive name in one worker are rejected before uploads.
+
+```sh
+# Validate/preview only: no SSH, saved defaults or live changes.
+python3 infra/worker_drive.py configure --watch-file infra/worker-drive-watch.example.json
+
+# Explicit activation later: update uploader code/config on all workers,
+# retain rollback copies, restart uploader services, save future deploy defaults.
+python3 infra/worker_drive.py configure --watch-file /path/to/your-watch.json --apply
+```
+
+The same commands are available as menu 13 (preview) and 14 (apply) in
+**CNC Workers.command**. A saved watch template becomes the default for new
+workers. Ordinary re-provisioning preserves existing per-worker watch settings;
+only explicit configure/apply replaces them. For a quick change on one existing
+worker, edit only `sources` in `/etc/cnc-drive/worker.json`. The uploader rereads
+this file each cycle (about one minute plus any upload time).
+
+When enabled, each worker keeps uploading its isolated original files. Exactly
+one configured worker also combines their Drive copies; it remains a normal
+worker and runs without the Mac. It downloads a fresh set from every registered
+worker folder, groups files by final basename (after rename), then publishes one
+file per name under `Combined/`. All `x.txt` files become `Combined/x.txt`, even
+if their uploaded source subfolders differ. Newlines are normalized to LF and a
+missing final newline is added. Repeated lines are preserved unless
+`deduplicate: true` is selected; deduplication uses disk-backed SQLite.
+
+The merge is rebuilt each cycle, so retries do not append the same input again.
+A failed worker-folder download or invalid input stops publishing and leaves
+previous combined files intact. Every local merge is built before publishing;
+multiple cloud output files are not one atomic transaction, so a failed upload
+can leave mixed old/new output files until the next successful cycle. Original
+worker files are never deleted. A deleted combined Drive copy is recreated on
+the next successful cycle. A line over 8 MiB is rejected. If the publisher VPS
+is unavailable, original uploads continue and combined updates wait for its
+recovery or an explicitly configured replacement publisher.
+
+Tests include real rclone transfers against temporary local-backend fixtures,
+with no Google or worker connections:
+
+```sh
+PYTHONPATH=infra python3 -m unittest infra/test_worker_drive_combine.py infra/test_worker_drive.py infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
+```

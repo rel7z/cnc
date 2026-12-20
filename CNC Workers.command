@@ -15,6 +15,8 @@ while true; do
   echo '10) Export 3 million WordPress URLs and spread 300k each'
   echo '11) Connect Google Drive once and install worker uploaders'
   echo '12) Check Google Drive on workers'
+  echo '13) Preview watched folders and combine settings (no changes)'
+  echo '14) Apply watched folders and combine settings to all workers'
   echo '0) Exit'
   read 'choice?Choice: ' || exit 0
   case "$choice" in
@@ -29,6 +31,7 @@ while true; do
     10) python3 infra/en_micro_source.py --send ;;
     11) python3 infra/worker_drive.py connect ;;
     12) python3 infra/worker_drive.py status ;;
+    13|14) read 'watch_path?Watch JSON file path: ' || continue; if [[ "$choice" == 14 ]]; then python3 infra/worker_drive.py configure --watch-file "$watch_path" --apply; else python3 infra/worker_drive.py configure --watch-file "$watch_path"; fi ;;
     0) exit 0 ;;
   esac
  done

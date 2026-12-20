@@ -15,17 +15,22 @@ def atomic_json(path, value):
 
 def candidates(config):
     """Only explicitly configured directories, one level deep, no symlinks."""
-    seen=set()
+    seen=set();destinations={};found=[]
     for item in config['sources']:
         directory=Path(item['directory'])
         if directory.is_symlink() or not directory.is_dir():continue
         for source in sorted(directory.iterdir()):
             if source.is_symlink() or not source.is_file() or source in seen:continue
             if not any(fnmatch.fnmatchcase(source.name,p) for p in item['include']):continue
+            if any(fnmatch.fnmatchcase(source.name,p) for p in item.get('exclude',[])):continue
             seen.add(source)
-            relative='/'.join(p for p in [item.get('prefix',''),source.name] if p)
+            filename=item.get('rename',{}).get(source.name,source.name)
+            relative='/'.join(p for p in [item.get('prefix',''),filename] if p)
             if relative.startswith('/') or '..' in Path(relative).parts:raise ValueError('Invalid Drive destination')
-            yield source,relative
+            if relative in destinations:raise ValueError('Two watched files map to the same Drive name: '+relative)
+            destinations[relative]=source;found.append((source,relative))
+    # Check all names before yielding so conflicts cannot partially overwrite.
+    yield from found
 
 
 def snapshot(source, directory):
@@ -80,8 +85,12 @@ def main():
     while True:
         try:
             config=json.loads(args.config.read_text());result=cycle(config)
+            if config.get('combine',{}).get('enabled'):
+                from worker_drive_combine import cycle as combine_cycle
+                try:result['combine']=combine_cycle(config)
+                except Exception as error:result['combine']={'status':'failed','error':type(error).__name__}
             atomic_json(Path(config['state_root'])/'status.json',result)
-            print('Drive: '+result['status']+'; '+str(len(result['files']))+' file(s)',flush=True)
+            print('Drive: '+result['status']+'; '+str(len(result['files']))+' file(s)'+('; combine: '+result['combine']['status'] if 'combine' in result else ''),flush=True)
         except Exception as error:print('Drive: local error '+type(error).__name__+'; retrying',flush=True)
         if args.once:break
         time.sleep(60)
