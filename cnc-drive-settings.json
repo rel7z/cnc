@@ -23,9 +23,9 @@
     }
   ],
   "combine": {
-    "enabled": false,
+    "enabled": true,
     "publisher": "cnc-worker-01",
-    "folder": "Combined",
+    "folder": "combine",
     "include": [
       "*.txt"
     ],

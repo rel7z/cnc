@@ -216,6 +216,35 @@ finally:Path(name).unlink(missing_ok=True)
 print(json.dumps({'installed':True,'sha256':actual,'backup':str(backup),'dummy_verified':True}))
 '''
 
+PATCH_COMBINER='''import hashlib,json,os,shutil,subprocess,sys,tempfile,time
+from pathlib import Path
+p=json.load(sys.stdin);q=Path('/opt/cnc-drive/worker_drive_combine.py')
+if q.is_symlink() or q.parent.is_symlink() or not q.parent.is_dir():raise RuntimeError('Unsafe combiner installation path')
+previous=q.exists()
+if previous and not q.is_file():raise RuntimeError('Combiner destination is not a file')
+data=p['agent'].encode()
+if hashlib.sha256(data).hexdigest()!=p['sha256']:raise RuntimeError('Combiner checksum mismatch')
+compile(data,str(q),'exec')
+backup=Path('/etc/cnc-drive/backups')/('combiner-'+str(time.time_ns()));backup.mkdir(parents=True,mode=0o700)
+if previous:shutil.copy2(q,backup/q.name)
+(backup/'rollback.json').write_text(json.dumps({'previous_file':previous}));(backup/'rollback.json').chmod(0o600)
+fd,name=tempfile.mkstemp(prefix='.combiner-',dir=q.parent)
+try:
+ with os.fdopen(fd,'wb') as out:out.write(data);out.flush();os.fsync(out.fileno())
+ os.chmod(name,0o700);os.replace(name,q)
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=True)
+ subprocess.run(['systemctl','is-active','--quiet','cnc-drive.service'],check=True)
+ actual=hashlib.sha256(q.read_bytes()).hexdigest()
+ if actual!=p['sha256']:raise RuntimeError('Installed combiner checksum mismatch')
+except BaseException:
+ if previous:shutil.copy2(backup/q.name,q)
+ else:q.unlink(missing_ok=True)
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=False)
+ raise
+finally:Path(name).unlink(missing_ok=True)
+print(json.dumps({'combiner_installed':True,'sha256':actual,'backup':str(backup),'syntax_verified':True}))
+'''
+
 UPDATE_WATCH='''import hashlib,json,os,shutil,sys,tempfile,time
 from pathlib import Path
 p=json.load(sys.stdin);q=Path('/etc/cnc-drive/worker.json')
@@ -302,7 +331,7 @@ def update_existing(inventory, script, payload, success_key):
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):return worker['alias'],{success_key:False}
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:results=dict(pool.map(update,inventory['workers']))
     for alias,result in sorted(results.items()):print(alias+': '+('verified' if result.get(success_key) else 'update failed; will retry'),flush=True)
-    receipt={'installed':'drive-agent-patch.json','applied':'drive-watch-apply.json','credentials_updated':'drive-credentials-repair.json','verified':'drive-dummy-google-proof.json'}[success_key]
+    receipt={'installed':'drive-agent-patch.json','combiner_installed':'drive-combiner-patch.json','applied':'drive-watch-apply.json','credentials_updated':'drive-credentials-repair.json','verified':'drive-dummy-google-proof.json'}[success_key]
     private_json(SUPPORT/receipt,results)
     if not all(r.get(success_key) for r in results.values()):raise RuntimeError('Some workers could not be updated')
     return results
@@ -311,6 +340,11 @@ def update_existing(inventory, script, payload, success_key):
 def patch_agent(inventory):
     data=Path(__file__).with_name('worker_drive_agent.py').read_text()
     return update_existing(inventory,PATCH_AGENT,{'agent':data,'sha256':hashlib.sha256(data.encode()).hexdigest(),'verify':DUMMY_VERIFY},'installed')
+
+
+def patch_combiner(inventory):
+    data=Path(__file__).with_name('worker_drive_combine.py').read_text()
+    return update_existing(inventory,PATCH_COMBINER,{'agent':data,'sha256':hashlib.sha256(data.encode()).hexdigest()},'combiner_installed')
 
 
 def repair_credentials(inventory):
@@ -458,8 +492,9 @@ def authorize(profile_path,inventory):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch','repair-credentials','verify-drive-dummy']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch','repair-credentials','verify-drive-dummy','patch-combiner']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
     if args.action=='patch':patch_agent(inventory);return
+    if args.action=='patch-combiner':patch_combiner(inventory);return
     if args.action=='repair-credentials':repair_credentials(inventory);return
     if args.action=='verify-drive-dummy':verify_drive_dummy(inventory);return
     if args.action in ('watch','install-watch'):

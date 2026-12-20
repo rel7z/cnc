@@ -70,7 +70,7 @@ LaunchAgent: ~/Library/LaunchAgents/com.cnc.workers-drive-settings.plist.
   "combine": {
     "enabled": true,
     "publisher": "cnc-worker-01",
-    "folder": "Combined",
+    "folder": "combine",
     "include": ["*.txt"],
     "deduplicate": false
   }
@@ -83,7 +83,7 @@ symlink/subfolder. `prefix` menentukan subfolder Drive, bukan folder Linux.
 berisi pola seperti `*.tmp.txt`. Konfigurasi yang bertabrakan ditolak.
 
 Combine berjalan pada satu worker yang dipilih, menggabungkan file bernama sama
-dari semua worker menjadi `Combined/<nama-file>`. Original tetap disimpan.
+dari semua worker menjadi `combine/<nama-file>`. Original tetap disimpan.
 `deduplicate: true` menghapus baris sama dengan SQLite di disk. Setiap siklus
 membangun ulang hasil; retry tidak menambahkan isi berulang. Jika pengambilan
 dari satu worker gagal, hasil lama dipertahankan. Jika publisher mati, upload
@@ -185,3 +185,9 @@ proses monitor restart. Counter reset/reboot diberi baseline baru tanpa spike.
 Worker yang terputus ditandai stale/offline; agregat rate menghitung worker yang
 mengirim data fresh. Ketika Mac mati, agent VPS tetap hidup tetapi UI tidak
 mengumpulkan histori baru. Timestamp UI memakai WIB.
+
+Combine aktif pada cnc-worker-01 dengan folder Drive `combine`. Folder dibuat
+meskipun belum ada input; sources dan file asli tetap dipertahankan.
+Perbaikan kode combiner pada fleet yang sudah ada dapat diterapkan tanpa
+provisioning dengan `python3 infra/worker_drive.py patch-combiner`; backup kode
+dan checksum tersimpan privat di Application Support/CNC Workers.

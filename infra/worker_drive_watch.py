@@ -39,7 +39,7 @@ def validate(spec):
     if set(combine)-{'enabled','publisher','folder','include','deduplicate'}:raise ValueError('Unknown combine setting')
     publisher=combine.get('publisher','')
     if not isinstance(publisher,str) or any(not (c.isascii() and (c.isalnum() or c in '_.-')) for c in publisher):raise ValueError('Invalid combine publisher worker name')
-    folder=relative_name(combine.get('folder','Combined'))
+    folder=relative_name(combine.get('folder','combine'))
     include=combine.get('include',['*.txt'])
     if not isinstance(include,list) or not include or any(not isinstance(p,str) or not p or '/' in p or '\\' in p for p in include):raise ValueError('Combine include must contain basename patterns')
     deduplicate=combine.get('deduplicate',False)

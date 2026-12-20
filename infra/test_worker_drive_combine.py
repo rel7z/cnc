@@ -77,4 +77,13 @@ class CombineTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):combine.cycle(cfg,fail)
             self.assertFalse(any('copyto' in call for call in calls));self.assertEqual((storage/'Combined/x.txt').read_text(),'previous\n')
 
+    @unittest.skipUnless(shutil.which('rclone'),'rclone unavailable')
+    def test_empty_inputs_still_create_lowercase_combine_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);storage,cfg=self.config(root)
+            cfg['combine'].update(folder='combine',include=['missing-dummy.txt'])
+            result=combine.cycle(cfg)
+            self.assertEqual(result['status'],'combined');self.assertEqual(result['files'],[])
+            self.assertTrue((storage/'combine').is_dir())
+
 if __name__=='__main__':unittest.main()

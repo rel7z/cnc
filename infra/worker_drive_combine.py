@@ -44,6 +44,8 @@ def cycle(config,run=subprocess.run):
     with (state/'combine.lock').open('a') as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return {'status':'already_running'}
+        # Keep the configured destination visible even before any input arrives.
+        command(['mkdir','cnc:'+settings['folder'].rstrip('/')])
         with tempfile.TemporaryDirectory(prefix='combine-',dir=state) as scratch:
             root=Path(scratch);groups={}
             # Fresh scratch each cycle prevents deleted/unlisted cloud inputs

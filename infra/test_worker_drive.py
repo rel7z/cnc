@@ -153,6 +153,19 @@ class DriveTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):exec(compile(script,'dummy-install','exec'),{})
             self.assertEqual(program.read_text(),'old source')
 
+    def test_combiner_patch_can_install_missing_module_without_provisioning(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);program=root/'opt/worker_drive_combine.py';program.parent.mkdir()
+            script=drive.PATCH_COMBINER.replace('/opt/cnc-drive/worker_drive_combine.py',str(program)).replace('/etc/cnc-drive/backups',str(root/'backups'))
+            data='def cycle(config): return {"status":"dummy"}\n'
+            payload={'agent':data,'sha256':hashlib.sha256(data.encode()).hexdigest()}
+            with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),patch.object(subprocess,'run') as run,contextlib.redirect_stdout(io.StringIO()) as out:
+                exec(compile(script,'dummy-combiner-install','exec'),{})
+            result=json.loads(out.getvalue());self.assertTrue(result['combiner_installed'])
+            self.assertEqual(program.read_text(),data)
+            self.assertFalse(json.loads((Path(result['backup'])/'rollback.json').read_text())['previous_file'])
+            self.assertEqual(run.call_args_list[0].args[0],['systemctl','restart','cnc-drive.service'])
+
     def test_settings_apply_preserves_credentials_and_unrelated_config(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);path=root/'worker.json'
