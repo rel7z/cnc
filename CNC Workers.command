@@ -13,6 +13,8 @@ while true; do
   echo '8) Resume a transfer'
   echo '9) Provision/resume 10 DigitalOcean workers (8 GB / 4 vCPU)'
   echo '10) Export 3 million WordPress URLs and spread 300k each'
+  echo '11) Connect Google Drive once and install worker uploaders'
+  echo '12) Check Google Drive on workers'
   echo '0) Exit'
   read 'choice?Choice: ' || exit 0
   case "$choice" in
@@ -25,6 +27,8 @@ while true; do
     8) read 'transfer_id?Transfer ID: ' || continue; python3 infra/worker_fleet.py resume "$transfer_id" ;;
     9) python3 infra/worker_fleet_do.py ;;
     10) python3 infra/en_micro_source.py --send ;;
+    11) python3 infra/worker_drive.py connect ;;
+    12) python3 infra/worker_drive.py status ;;
     0) exit 0 ;;
   esac
  done

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Worker-local Drive uploader; never deletes source or remote files."""
+import argparse, fnmatch, hashlib, json, os, shutil, stat, subprocess, tempfile, time
+from pathlib import Path
+
+
+def atomic_json(path, value):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    fd,tmp=tempfile.mkstemp(prefix='.state-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w') as out:json.dump(value,out);out.flush();os.fsync(out.fileno())
+        os.replace(tmp,path)
+    finally:Path(tmp).unlink(missing_ok=True)
+
+
+def candidates(config):
+    """Only explicitly configured directories, one level deep, no symlinks."""
+    seen=set()
+    for item in config['sources']:
+        directory=Path(item['directory'])
+        if directory.is_symlink() or not directory.is_dir():continue
+        for source in sorted(directory.iterdir()):
+            if source.is_symlink() or not source.is_file() or source in seen:continue
+            if not any(fnmatch.fnmatchcase(source.name,p) for p in item['include']):continue
+            seen.add(source)
+            relative='/'.join(p for p in [item.get('prefix',''),source.name] if p)
+            if relative.startswith('/') or '..' in Path(relative).parts:raise ValueError('Invalid Drive destination')
+            yield source,relative
+
+
+def snapshot(source, directory):
+    if source.is_symlink():return None
+    fd=os.open(source,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))
+    target=None
+    try:
+        before=os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or time.time()-before.st_mtime<2:return None
+        signature=(before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)
+        output_fd,name=tempfile.mkstemp(prefix='upload-',dir=directory);target=Path(name)
+        with os.fdopen(os.dup(fd),'rb') as input_file,os.fdopen(output_fd,'wb') as output:shutil.copyfileobj(input_file,output,1024*1024)
+        after=source.stat(follow_symlinks=False)
+        if not stat.S_ISREG(after.st_mode) or signature!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns):
+            target.unlink(missing_ok=True);return None
+        os.utime(target,ns=(before.st_atime_ns,before.st_mtime_ns))
+        return target
+    except BaseException:
+        if target:target.unlink(missing_ok=True)
+        raise
+    finally:os.close(fd)
+
+
+def cycle(config, run=subprocess.run):
+    state=Path(config['state_root']);state.mkdir(mode=0o700,parents=True,exist_ok=True)
+    conf=Path(config['rclone_config'])
+    if not conf.is_file():return {'status':'needs_google_login','files':[],'checked_at':time.time()}
+    result={'status':'connected','files':[],'checked_at':time.time()}
+    for source,relative in candidates(config):
+        snap=snapshot(source,state)
+        if snap is None:continue
+        try:
+            target='cnc:'+config['destination'].rstrip('/')+'/'+relative
+            command=[config.get('rclone','/usr/bin/rclone'),'--config',str(conf),'copyto',str(snap),target,'--checksum','--retries','3','--low-level-retries','3','--contimeout','15s','--timeout','2m','--stats','0','--log-level','ERROR']
+            try:
+                response=run(command,capture_output=True,text=True,timeout=600)
+                if response.returncode:
+                    error=response.stderr.lower()
+                    reason='needs_google_login' if any(x in error for x in ['invalid_grant','unauthorized','invalid credentials']) else 'provider_quota' if any(x in error for x in ['quota','rate limit','429']) else 'upload_failed'
+                    result['status']=reason;result['files'].append({'name':relative,'status':reason});continue
+                result['files'].append({'name':relative,'status':'verified','bytes':snap.stat().st_size})
+            except subprocess.TimeoutExpired:
+                result['status']='connection_timeout';result['files'].append({'name':relative,'status':'connection_timeout'})
+        finally:snap.unlink(missing_ok=True)
+    if result['status']=='connected':result['last_success']=time.time()
+    return result
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--config',type=Path,default=Path('/etc/cnc-drive/worker.json'));parser.add_argument('--once',action='store_true');args=parser.parse_args()
+    while True:
+        try:
+            config=json.loads(args.config.read_text());result=cycle(config)
+            atomic_json(Path(config['state_root'])/'status.json',result)
+            print('Drive: '+result['status']+'; '+str(len(result['files']))+' file(s)',flush=True)
+        except Exception as error:print('Drive: local error '+type(error).__name__+'; retrying',flush=True)
+        if args.once:break
+        time.sleep(60)
+
+if __name__=='__main__':main()

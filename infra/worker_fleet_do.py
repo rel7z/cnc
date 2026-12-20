@@ -99,6 +99,9 @@ def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--state',type=Path,default=SUPPORT/'digitalocean-current-fleet.json');parser.add_argument('--token-file',type=Path,default=SUPPORT/'digitalocean-token');parser.add_argument('--key',type=Path,default=Path.home()/'Library/Application Support/CNC Manager/ssh/id_ed25519');parser.add_argument('--count',type=int,default=10);args=parser.parse_args()
  if not 1<=args.count<=10:raise ValueError('Worker count must be 1..10')
  state=provision(DigitalOcean(args.token_file),args.state,args.key,args.count)
+ from worker_drive import restore_if_enabled
+ from worker_fleet import profile as load_profile
+ restore_if_enabled(load_profile(SUPPORT/'workers.json'))
  print(json.dumps({'fleet':state['id'],'workers':len(state['nodes']),'monthly_usd':48*len(state['nodes'])}))
 
 if __name__=='__main__':main()

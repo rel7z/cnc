@@ -135,3 +135,55 @@ and rollback:
 ```sh
 PYTHONPATH=infra python3 -m unittest infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
 ```
+
+## Independent Google Drive uploaders
+
+Run menu **11** once, or `python3 infra/worker_drive.py connect`, and complete
+Google consent with the saved CNC Google account. The existing registered
+`http://localhost:8080/api/config/gdrive/callback` is retained; no new Google
+Cloud redirect configuration is needed. If the old local CNC Manager owns that
+port, connection setup stops its local managed tunnel only. Cloud jobs continue.
+Install local rclone once with `brew install rclone` on macOS.
+
+The saved Google OAuth profile remains private in CNC Manager's application
+support directory. `CNC Workers/drive.json` enables automatic recovery. Every
+subsequent worker provisioning automatically installs the uploader and sends
+credentials over host-verified SSH, without another per-server login. Credentials
+are stored in root-only `/etc/cnc-drive/rclone.conf` on each worker and never in
+Git, command arguments or public cloud-init data. This is private file-based
+credential storage; rclone's password obscuring is not encryption. Keep the Mac's
+private Google profile when replacing servers. Revoked Google authorization
+still requires consent again; an External app in Testing may expire renewable
+sessions after seven days under Google's policy.
+
+Each worker runs its own `cnc-drive.service`, enabled at boot with automatic
+restart. Uploads keep running when the Mac is off. The default sources are:
+
+- `/root/wordpress.txt`, retained after distribution.
+- `*.txt` directly in `/root/outputs/`, a dedicated directory for results.
+
+The destination is `CNC Workers/<fleet-id>/<worker-alias>/` within the saved
+Drive folder, with output files under `outputs/`. Workers do not overwrite each
+other's files. Additional explicit source directories/patterns can be set in
+`/etc/cnc-drive/worker.json`; re-provisioning preserves this configuration.
+Symlinks and subdirectories are excluded. Unlisted root files are not uploaded.
+
+The uploader checks every minute, snapshots stable files, and uses `rclone
+copyto --checksum`. It neither deletes local files nor propagates deletions to
+Drive. It rechecks remote files even when local content is unchanged, so deleting
+a Drive copy causes it to be uploaded again. Upload and authentication failures
+are retried on subsequent cycles and recorded without token values in
+`/var/lib/cnc-drive/status.json`. It can recover after reboot or process failure;
+resource exhaustion can still interrupt an individual upload until a retry.
+
+```sh
+python3 infra/worker_drive.py setup    # restore onto existing workers
+python3 infra/worker_drive.py status
+ssh cnc-worker-01 'systemctl status cnc-drive.service'
+```
+
+Verify isolated uploader behavior and the distribution suite:
+
+```sh
+PYTHONPATH=infra python3 -m unittest infra/test_worker_drive.py infra/test_worker_fleet.py infra/test_worker_fleet_do.py infra/test_en_micro_source.py
+```
