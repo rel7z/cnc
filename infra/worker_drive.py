@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One-time Google authorization and automatic rclone provisioning for workers."""
-import argparse, concurrent.futures, configparser, fcntl, hashlib, http.server, io, json, os, secrets, shlex, shutil, subprocess, threading, time, urllib.parse, urllib.request, urllib.error, webbrowser
+import argparse, concurrent.futures, configparser, fcntl, hashlib, http.server, io, json, os, plistlib, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request, urllib.error, webbrowser
 from pathlib import Path
 from worker_fleet import SUPPORT, private_json, profile, remote, options, environment
 
@@ -153,6 +153,169 @@ def deploy(inventory, credentials=None, folder_id=None, update_watch=False):
     return results
 
 
+DUMMY_VERIFY="""import json,os,subprocess,sys,tempfile,time
+from pathlib import Path
+with tempfile.TemporaryDirectory(prefix='cnc-drive-dummy-') as temporary:
+ root=Path(temporary);source=root/'dummy-source';source.mkdir()
+ original=source/'dummy.txt';original.write_text('CNC dummy reload verification\\n');os.utime(original,(time.time()-10,)*2)
+ state=root/'state';state.mkdir();credentials=root/'dummy.conf';credentials.write_text('dummy local backend, no OAuth')
+ started=root/'started';trace=root/'trace';fake=root/'dummy-rclone'
+ fake.write_text('#!'+sys.executable+'\\nimport sys,time\\nfrom pathlib import Path\\n'+'target=sys.argv[sys.argv.index("copyto")+2]\\n'+'if target.endswith("/old.txt"):\\n Path('+repr(str(started))+').write_text("started")\\n time.sleep(30)\\n'+'with Path('+repr(str(trace))+').open("a") as output:output.write(target+"\\\\n")\\n')
+ fake.chmod(0o700)
+ config={'rclone':str(fake),'rclone_config':str(credentials),'state_root':str(state),'destination':'dummy-worker','sources':[{'directory':str(source),'include':['dummy.txt'],'rename':{'dummy.txt':'old.txt'}}]}
+ config_path=root/'worker.json';config_path.write_text(json.dumps(config))
+ def save():
+  staging=root/'next.json';staging.write_text(json.dumps(config));os.replace(staging,config_path)
+ def wait_for(predicate):
+  deadline=time.monotonic()+10
+  while time.monotonic()<deadline:
+   if predicate():return
+   time.sleep(0.05)
+  raise RuntimeError('Dummy reload verification timed out')
+ with (root/'dummy.log').open('w') as log:
+  process=subprocess.Popen([sys.executable,str(q),'--config',str(config_path)],stdout=log,stderr=log)
+  try:
+   wait_for(started.exists)
+   config['sources'][0]['rename']={'dummy.txt':'new.txt'};save()
+   wait_for(lambda:trace.exists() and '/new.txt' in trace.read_text())
+   wait_for(lambda:(state/'status.json').exists())
+   next_source=root/'dummy-next';next_source.mkdir();next_file=next_source/'next.txt';next_file.write_text('second dummy source');os.utime(next_file,(time.time()-10,)*2)
+   config['sources']=[{'directory':str(next_source),'include':['next.txt'],'prefix':'new-prefix','rename':{'next.txt':'final.txt'}}];config['remote_path']='dummy-new-target';save()
+   wait_for(lambda:'cnc:dummy-new-target/new-prefix/final.txt' in trace.read_text())
+   wait_for(lambda:not list(state.glob('upload-*')))
+   if '/old.txt' in trace.read_text() or original.read_text()!='CNC dummy reload verification\\n' or next_file.read_text()!='second dummy source':raise RuntimeError('Dummy source preservation failed')
+  finally:
+   process.terminate()
+   try:process.wait(timeout=5)
+   except subprocess.TimeoutExpired:process.kill();process.wait()
+"""
+
+# Deliberately separate from INSTALL: no provisioning, credentials, watched-file
+# reads, worker jobs, or monitoring changes during an uploader-only patch.
+PATCH_AGENT='''import hashlib,json,os,shutil,subprocess,sys,tempfile,time
+from pathlib import Path
+p=json.load(sys.stdin);q=Path('/opt/cnc-drive/worker_drive_agent.py')
+if q.is_symlink() or q.parent.is_symlink() or not q.is_file():raise RuntimeError('Existing uploader required')
+data=p['agent'].encode()
+if hashlib.sha256(data).hexdigest()!=p['sha256']:raise RuntimeError('Patch checksum mismatch')
+backup=Path('/etc/cnc-drive/backups')/('agent-'+str(time.time_ns()))
+backup.mkdir(parents=True,mode=0o700);shutil.copy2(q,backup/q.name)
+fd,name=tempfile.mkstemp(prefix='.patch-',dir=q.parent)
+try:
+ with os.fdopen(fd,'wb') as out:out.write(data);out.flush();os.fsync(out.fileno())
+ os.chmod(name,0o700);os.replace(name,q)
+ exec(compile(p['verify'],'dummy-verification','exec'))
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=True)
+ subprocess.run(['systemctl','is-active','--quiet','cnc-drive.service'],check=True)
+ actual=hashlib.sha256(q.read_bytes()).hexdigest()
+ if actual!=p['sha256']:raise RuntimeError('Installed checksum mismatch')
+except BaseException:
+ shutil.copy2(backup/q.name,q)
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=False)
+ raise
+finally:Path(name).unlink(missing_ok=True)
+print(json.dumps({'installed':True,'sha256':actual,'backup':str(backup),'dummy_verified':True}))
+'''
+
+UPDATE_WATCH='''import hashlib,json,os,shutil,sys,tempfile,time
+from pathlib import Path
+p=json.load(sys.stdin);q=Path('/etc/cnc-drive/worker.json')
+if q.is_symlink() or q.parent.is_symlink():raise RuntimeError('Symlink configuration refused')
+old=json.loads(q.read_text());old.update(p['watch'])
+content=json.dumps(old).encode()
+backup=q.parent/'backups'/('watch-'+str(time.time_ns()))
+backup.mkdir(parents=True,mode=0o700);shutil.copy2(q,backup/q.name)
+fd,name=tempfile.mkstemp(prefix='.watch-',dir=q.parent)
+try:
+ with os.fdopen(fd,'wb') as out:out.write(content);out.flush();os.fsync(out.fileno())
+ os.chmod(name,0o600);os.replace(name,q)
+ saved=json.loads(q.read_text())
+ actual=hashlib.sha256(json.dumps({k:saved[k] for k in p['watch']},sort_keys=True).encode()).hexdigest()
+ if actual!=p['sha256']:raise RuntimeError('Settings checksum mismatch')
+finally:Path(name).unlink(missing_ok=True)
+print(json.dumps({'applied':True,'sha256':actual}))
+'''
+
+
+def update_existing(inventory, script, payload, success_key):
+    def update(worker):
+        try:
+            response=subprocess.run(['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(payload),capture_output=True,text=True,timeout=120,env=environment(inventory))
+            if response.returncode:raise RuntimeError('SSH update failed')
+            result=json.loads(response.stdout)
+            if not result.get(success_key) or result.get('sha256')!=payload['sha256']:raise ValueError('Update verification failed')
+            return worker['alias'],result
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):return worker['alias'],{success_key:False}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:results=dict(pool.map(update,inventory['workers']))
+    for alias,result in sorted(results.items()):print(alias+': '+('verified' if result.get(success_key) else 'update failed; will retry'),flush=True)
+    private_json(SUPPORT/('drive-agent-patch.json' if success_key=='installed' else 'drive-watch-apply.json'),results)
+    if not all(r.get(success_key) for r in results.values()):raise RuntimeError('Some workers could not be updated')
+    return results
+
+
+def patch_agent(inventory):
+    data=Path(__file__).with_name('worker_drive_agent.py').read_text()
+    return update_existing(inventory,PATCH_AGENT,{'agent':data,'sha256':hashlib.sha256(data.encode()).hexdigest(),'verify':DUMMY_VERIFY},'installed')
+
+
+def apply_watch(inventory, watch):
+    from worker_drive_watch import validate
+    watch=validate(watch)
+    aliases=sorted(w['alias'] for w in inventory['workers'])
+    if watch['combine']['publisher'] and watch['combine']['publisher'] not in aliases:raise ValueError('Combine publisher is not in this worker fleet')
+    if watch['combine']['folder'].split('/')[0] in aliases:raise ValueError('Combined folder must be separate from worker upload folders')
+    if not watch['combine']['publisher']:watch['combine']['publisher']=aliases[0]
+    sha=hashlib.sha256(json.dumps(watch,sort_keys=True).encode()).hexdigest()
+    result=update_existing(inventory,UPDATE_WATCH,{'watch':watch,'sha256':sha},'applied')
+    private_json(WATCH_SETTINGS,watch)
+    return result
+
+
+def watch_settings(inventory, path, apply=None, sleep=time.sleep, inventory_loader=None):
+    """Poll only the settings JSON; never open any configured source folder."""
+    from worker_drive_watch import load
+    apply=apply or apply_watch
+    last=None;pending=None;retry_at=0
+    while True:
+        try:
+            watch=load(path)
+            signature=json.dumps(watch,sort_keys=True)
+            if signature!=last:
+                # Require the same valid settings on two polls while saving.
+                if signature!=pending:pending=signature;retry_at=0
+                elif time.monotonic()>=retry_at:
+                    try:apply(inventory_loader() if inventory_loader else inventory,watch)
+                    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                        retry_at=time.monotonic()+30
+                        print('Drive settings: apply incomplete; retrying in 30 seconds',flush=True)
+                    else:last=signature;print('Drive settings: applied to all workers',flush=True)
+            else:pending=None
+        except (OSError,ValueError):pending=None
+        sleep(2)
+
+
+def install_settings_watcher(path, profile_path):
+    if sys.platform!='darwin':return
+    label='com.cnc.workers-drive-settings'
+    target=Path.home()/'Library/LaunchAgents'/(label+'.plist')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if target.is_symlink():raise ValueError('Symlink LaunchAgent refused')
+    SUPPORT.mkdir(parents=True,exist_ok=True,mode=0o700)
+    log=SUPPORT/'drive-settings-watcher.log'
+    if log.is_symlink():raise ValueError('Symlink watcher log refused')
+    fd=os.open(log,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600);os.fchmod(fd,0o600);os.close(fd)
+    definition={'Label':label,'ProgramArguments':[sys.executable,str(Path(__file__).resolve()),'watch','--watch-file',str(Path(path).resolve()),'--profile',str(Path(profile_path).resolve())],'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':10,'StandardOutPath':str(log),'StandardErrorPath':str(log),'Umask':0o077}
+    data=plistlib.dumps(definition)
+    domain='gui/'+str(os.getuid())
+    # Reuse an identical running service; a path/interpreter change replaces it.
+    if target.exists() and target.read_bytes()==data:
+        if subprocess.run(['launchctl','print',domain+'/'+label],capture_output=True).returncode==0:return
+    else:
+        subprocess.run(['launchctl','bootout',domain+'/'+label],capture_output=True)
+        target.write_bytes(data);target.chmod(0o600)
+    subprocess.run(['launchctl','bootstrap',domain,str(target)],check=True,capture_output=True)
+
+
 def restore_if_enabled(inventory, update_watch=False):
     if not SETTINGS.exists():return False
     settings=json.loads(SETTINGS.read_text())
@@ -223,7 +386,13 @@ def authorize(profile_path,inventory):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    if args.action=='patch':patch_agent(inventory);return
+    if args.action in ('watch','install-watch'):
+        if not args.watch_file:raise ValueError('Choose a JSON watch file with --watch-file')
+        if args.action=='watch':watch_settings(inventory,args.watch_file,inventory_loader=lambda:profile(args.profile))
+        else:install_settings_watcher(args.watch_file,args.profile)
+        return
     if args.action=='configure':
         if not args.watch_file:raise ValueError('Choose a JSON watch file with --watch-file')
         from worker_drive_watch import load
@@ -234,8 +403,8 @@ def main():
         print(json.dumps(watch,indent=2))
         if not args.apply:
             print('Validated only. No local defaults or live workers changed. Add --apply to install later.');return
-        private_json(WATCH_SETTINGS,watch)
-        if not restore_if_enabled(inventory,update_watch=True):raise RuntimeError('Connect Google Drive before applying watch settings')
+        apply_watch(inventory,watch)
+        install_settings_watcher(args.watch_file,args.profile)
         return
     if args.action=='status':
         for worker in inventory['workers']:

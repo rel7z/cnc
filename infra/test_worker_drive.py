@@ -1,10 +1,14 @@
-import contextlib, io, json, os, subprocess, tempfile, time, unittest
+import contextlib, hashlib, io, json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 import worker_drive as drive
 import worker_drive_agent as agent
 
 class DriveTests(unittest.TestCase):
+    def setUp(self):
+        # Never let worker_settings consult the owner's real defaults.
+        self.private=tempfile.TemporaryDirectory();self.addCleanup(self.private.cleanup)
+        patcher=patch.object(drive,'WATCH_SETTINGS',Path(self.private.name)/'watch.json');patcher.start();self.addCleanup(patcher.stop)
     def fixture(self,root):
         source=root/'files';source.mkdir();(source/'wordpress.txt').write_text('https://example.com/\n');os.utime(source/'wordpress.txt',(time.time()-10,)*2)
         state=root/'state';state.mkdir();conf=root/'rclone.conf';conf.write_text('fixture')
@@ -59,5 +63,107 @@ class DriveTests(unittest.TestCase):
             agent.cycle(cfg,run)
             self.assertEqual(calls[0][calls[0].index('--drive-root-folder-id')+1],'FOLDER')
             self.assertIn('cnc:worker-01/wordpress.txt',calls[0])
+
+    def test_live_reload_interrupts_upload_and_idle_using_only_dummy_sources(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);cfg=self.fixture(root)
+            source=root/'files/wordpress.txt';trace=root/'trace';started=root/'started'
+            fake=root/'fake-rclone'
+            fake.write_text('#!'+sys.executable+'\nimport sys,time\nfrom pathlib import Path\n'
+                +'target=sys.argv[sys.argv.index("copyto")+2]\n'
+                +'if target.endswith("/old.txt"):\n Path('+repr(str(started))+').write_text("started")\n time.sleep(30)\n'
+                +'with Path('+repr(str(trace))+').open("a") as out:out.write(target+"\\n")\n')
+            fake.chmod(0o700);cfg['rclone']=str(fake)
+            cfg['sources'][0]['rename']={'wordpress.txt':'old.txt'}
+            path=root/'worker.json';agent.atomic_json(path,cfg)
+            def wait_for(predicate):
+                deadline=time.monotonic()+8
+                while time.monotonic()<deadline:
+                    if predicate():return
+                    time.sleep(0.05)
+                self.fail('Dummy uploader did not observe configuration change')
+            with (root/'log').open('w') as log:
+                process=subprocess.Popen([sys.executable,agent.__file__,'--config',str(path)],stdout=log,stderr=log)
+                try:
+                    wait_for(started.exists)
+                    cfg['sources'][0]['rename']={'wordpress.txt':'new.txt'}
+                    agent.atomic_json(path,cfg)
+                    wait_for(lambda:trace.exists() and '/new.txt' in trace.read_text())
+                    wait_for(lambda:(root/'state/status.json').exists())
+                    # Change the watched directory, include/exclude, destination,
+                    # prefix and name during the normal 60-second idle.
+                    next_dir=root/'next-dummy';next_dir.mkdir()
+                    next_file=next_dir/'next.txt';next_file.write_text('dummy second source\n');os.utime(next_file,(time.time()-10,)*2)
+                    cfg.update(remote_path='new-worker',drive_folder_id='DUMMY_FOLDER')
+                    cfg['sources']=[{'directory':str(next_dir),'include':['*.txt'],'exclude':['skip.txt'],'prefix':'new-prefix','rename':{'next.txt':'final.txt'}}]
+                    agent.atomic_json(path,cfg)
+                    wait_for(lambda:'cnc:new-worker/new-prefix/final.txt' in trace.read_text())
+                    wait_for(lambda:not list((root/'state').glob('upload-*')))
+                    self.assertNotIn('/old.txt',trace.read_text())
+                    self.assertEqual(source.read_text(),'https://example.com/\n')
+                    self.assertEqual(next_file.read_text(),'dummy second source\n')
+                finally:
+                    process.terminate();process.wait(timeout=8)
+
+    def test_deployment_dummy_verifier_uses_temporary_sources(self):
+        exec(compile(drive.DUMMY_VERIFY,'dummy-verification','exec'),{'q':Path(agent.__file__)})
+
+    def test_partial_json_keeps_last_good_configuration(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'worker.json';cfg={'sources':[]}
+            path.write_text('{')
+            self.assertFalse(agent.configuration_changed(path,cfg))
+            path.write_text(json.dumps(cfg));self.assertFalse(agent.configuration_changed(path,cfg))
+            path.write_text(json.dumps({'sources':[{'directory':'/dummy'}]}));self.assertTrue(agent.configuration_changed(path,cfg))
+
+    def test_watch_retry_and_stable_save_without_opening_sources(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'watch.json'
+            # This directory deliberately does not exist; only JSON is opened.
+            path.write_text(json.dumps({'sources':[{'directory':str(Path(d)/'never-opened'),'include':['*.txt']}]}))
+            clock=[0];calls=[]
+            def apply(inventory,watch):
+                calls.append(clock[0])
+                if len(calls)==1:raise RuntimeError('offline dummy worker')
+            def sleep(seconds):
+                if len(calls)==2:raise StopIteration()
+                clock[0]+=seconds
+            with patch.object(drive.time,'monotonic',side_effect=lambda:clock[0]),contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(StopIteration):drive.watch_settings({},path,apply,sleep)
+            self.assertEqual(calls,[2,32])
+
+    def test_code_only_patch_retains_rollback_and_verifies_installed_bytes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);program=root/'opt/worker_drive_agent.py';program.parent.mkdir();program.write_text('old source')
+            script=drive.PATCH_AGENT.replace('/opt/cnc-drive/worker_drive_agent.py',str(program)).replace('/etc/cnc-drive/backups',str(root/'backups'))
+            payload={'agent':'new source','sha256':hashlib.sha256(b'new source').hexdigest(),'verify':'pass'}
+            with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),patch.object(subprocess,'run') as run,contextlib.redirect_stdout(io.StringIO()) as out:
+                exec(compile(script,'dummy-install','exec'),{})
+            proof=json.loads(out.getvalue());self.assertEqual(proof['sha256'],payload['sha256'])
+            self.assertEqual(program.read_text(),'new source')
+            self.assertEqual((Path(proof['backup'])/program.name).read_text(),'old source')
+            self.assertEqual(run.call_args_list[0].args[0],['systemctl','restart','cnc-drive.service'])
+
+    def test_code_patch_rolls_back_if_restart_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);program=root/'opt/worker_drive_agent.py';program.parent.mkdir();program.write_text('old source')
+            script=drive.PATCH_AGENT.replace('/opt/cnc-drive/worker_drive_agent.py',str(program)).replace('/etc/cnc-drive/backups',str(root/'backups'))
+            payload={'agent':'new source','sha256':hashlib.sha256(b'new source').hexdigest(),'verify':'pass'}
+            with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),patch.object(subprocess,'run',side_effect=[subprocess.CalledProcessError(1,'restart'),None]):
+                with self.assertRaises(subprocess.CalledProcessError):exec(compile(script,'dummy-install','exec'),{})
+            self.assertEqual(program.read_text(),'old source')
+
+    def test_settings_apply_preserves_credentials_and_unrelated_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);path=root/'worker.json'
+            original={'destination':'dummy-target','drive_folder_id':'DUMMY','rclone_config':'/dummy/credentials','unrelated':42}
+            path.write_text(json.dumps(original))
+            watch={'sources':[{'directory':str(root/'unopened-dummy'),'include':['*.txt']}],'combine':{'enabled':False}}
+            payload={'watch':watch,'sha256':hashlib.sha256(json.dumps(watch,sort_keys=True).encode()).hexdigest()}
+            script=drive.UPDATE_WATCH.replace('/etc/cnc-drive/worker.json',str(path))
+            with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),contextlib.redirect_stdout(io.StringIO()) as out:exec(compile(script,'dummy-settings','exec'),{})
+            self.assertTrue(json.loads(out.getvalue())['applied'])
+            self.assertEqual(json.loads(path.read_text()),dict(original,**watch))
+            self.assertEqual(json.loads(next((root/'backups').glob('*/worker.json')).read_text()),original)
 
 if __name__=='__main__':unittest.main()

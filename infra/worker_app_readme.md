@@ -9,7 +9,36 @@ Drive, dan combine hasil. Semua file program ada dalam satu folder.
 
 **Apply-Settings.command** menerapkan JSON folder/combine ke worker yang sudah
 ada. **Deploy.command** melakukan provisioning dan menerapkan JSON yang sama.
-Keduanya menjalankan perubahan ketika dibuka; menu Preview tidak mengubah server.
+Setelah Apply-Settings atau Deploy berhasil, watcher login Mac menerapkan perubahan
+JSON yang valid secara otomatis (poll 2 detik, dua pembacaan stabil). Mac harus
+menyala dan memiliki koneksi SSH untuk menerapkan edit berikutnya; uploader VPS
+terus berjalan memakai konfigurasi terakhir ketika Mac mati. Worker yang gagal
+dihubungi dicoba lagi setiap 30 detik. JSON tidak valid tidak diterapkan.
+Menu Preview tidak mengubah server.
+
+Uploader memeriksa perubahan worker.json setiap 0,5 detik saat menunggu maupun
+upload. Upload dengan konfigurasi lama dibatalkan, snapshot dibersihkan, lalu
+siklus dimulai dengan konfigurasi baru. File sumber tetap disimpan. Penyalinan
+snapshot dan penggabungan lokal yang sedang berjalan selesai sebelum reload;
+transfer berikutnya selalu memeriksa konfigurasi lebih dulu.
+
+Patch kode uploader pada fleet yang sudah ada tanpa provisioning:
+
+```sh
+python3 infra/worker_drive.py patch
+python3 infra/worker_drive.py install-watch --watch-file cnc-drive-settings.json
+```
+
+Patch hanya mengganti worker_drive_agent.py dan restart cnc-drive.service;
+konfigurasi, credential, monitoring, dan pekerjaan worker tidak diubah. Upload
+yang terputus oleh restart pertama dicoba lagi pada siklus baru. Backup kode
+lama disimpan di /etc/cnc-drive/backups/agent-<timestamp>/; SHA-256 kode terpasang
+diverifikasi. Hasil per worker disimpan privat di Application Support.
+Watcher settings hanya mengirim sources/combine, mempertahankan tujuan Drive
+dan credential. Backup konfigurasi disimpan sebelum setiap penerapan.
+Log watcher ada di Application Support/CNC Workers/drive-settings-watcher.log.
+LaunchAgent: ~/Library/LaunchAgents/com.cnc.workers-drive-settings.plist.
+
 
 ## Folder dan combine
 

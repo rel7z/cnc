@@ -81,7 +81,9 @@ def deploy(path,dry_run=False):
         ensure_client()
     token=ensure_token();key=ssh_key()
     state=cloud.provision(cloud.DigitalOcean(token),Path(plan['state_file']),key,plan['count'],plan['region'],plan['size'],monitoring=plan['monitoring'])
-    if plan['drive']:drive.restore_if_enabled(profile(SUPPORT/'workers.json'),update_watch=True)
+    if plan['drive']:
+        drive.restore_if_enabled(profile(SUPPORT/'workers.json'),update_watch=True)
+        drive.install_settings_watcher(plan['watch_file'],SUPPORT/'workers.json')
     print('Ready: '+str(len(state['nodes']))+' workers. Termius/SecureCRT exports are in Downloads/CNC Workers.',flush=True)
 
 

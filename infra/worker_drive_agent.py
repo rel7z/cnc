@@ -54,16 +54,53 @@ def snapshot(source, directory):
     finally:os.close(fd)
 
 
-def cycle(config, run=subprocess.run):
+class ReloadConfiguration(BaseException):
+    """Unwind uploads and combine scratch before loading new settings."""
+
+
+def configuration_changed(path, config):
+    try:
+        updated=json.loads(Path(path).read_text())
+        return isinstance(updated,dict) and updated!=config
+    except (OSError,ValueError):
+        # An editor may briefly leave incomplete JSON. Keep the last good config.
+        return False
+
+
+def run_reloading(command, check, timeout=600, **kwargs):
+    check()
+    with subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as process:
+        deadline=time.monotonic()+timeout
+        try:
+            while True:
+                check()
+                remaining=deadline-time.monotonic()
+                if remaining<=0:raise subprocess.TimeoutExpired(command,timeout)
+                try:
+                    out,error=process.communicate(timeout=min(0.5,remaining))
+                    check()
+                    return subprocess.CompletedProcess(command,process.returncode,out,error)
+                except subprocess.TimeoutExpired:continue
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:process.kill();process.communicate()
+
+
+def cycle(config, run=subprocess.run, check=lambda: None):
     state=Path(config['state_root']);state.mkdir(mode=0o700,parents=True,exist_ok=True)
     conf=Path(config['rclone_config'])
     if not conf.is_file():return {'status':'needs_google_login','files':[],'checked_at':time.time()}
     result={'status':'connected','files':[],'checked_at':time.time()}
+    check()
     for source,relative in candidates(config):
+        check()
         snap=snapshot(source,state)
         if snap is None:continue
         try:
-            target='cnc:'+config.get('remote_path',config['destination']).rstrip('/')+'/'+relative
+            check()
+            target='cnc:'+(config.get('remote_path') or config['destination']).rstrip('/')+'/'+relative
             command=[config.get('rclone','/usr/bin/rclone'),'--config',str(conf),'copyto',str(snap),target,'--checksum','--retries','3','--low-level-retries','3','--contimeout','15s','--timeout','2m','--stats','0','--log-level','ERROR']
             if config.get('drive_folder_id'):command+=['--drive-root-folder-id',config['drive_folder_id']]
             try:
@@ -80,19 +117,36 @@ def cycle(config, run=subprocess.run):
     return result
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--config',type=Path,default=Path('/etc/cnc-drive/worker.json'));parser.add_argument('--once',action='store_true');args=parser.parse_args()
+def serve(config_path, once=False):
     while True:
+        config=None
         try:
-            config=json.loads(args.config.read_text());result=cycle(config)
+            config=json.loads(Path(config_path).read_text())
+            def check():
+                if configuration_changed(config_path,config):raise ReloadConfiguration()
+            def run(command, **kwargs):return run_reloading(command,check,**kwargs)
+            result=cycle(config,run,check)
             if config.get('combine',{}).get('enabled'):
                 from worker_drive_combine import cycle as combine_cycle
-                try:result['combine']=combine_cycle(config)
+                try:result['combine']=combine_cycle(config,run)
                 except Exception as error:result['combine']={'status':'failed','error':type(error).__name__}
+            check()
             atomic_json(Path(config['state_root'])/'status.json',result)
             print('Drive: '+result['status']+'; '+str(len(result['files']))+' file(s)'+('; combine: '+result['combine']['status'] if 'combine' in result else ''),flush=True)
+        except ReloadConfiguration:
+            print('Drive: configuration changed; reloading',flush=True)
+            continue
         except Exception as error:print('Drive: local error '+type(error).__name__+'; retrying',flush=True)
-        if args.once:break
-        time.sleep(60)
+        if once:return
+        # Wake on settings edits, including during the normal 60-second idle.
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            time.sleep(0.5)
+            if config is None or configuration_changed(config_path,config):break
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--config',type=Path,default=Path('/etc/cnc-drive/worker.json'));parser.add_argument('--once',action='store_true');args=parser.parse_args()
+    serve(args.config,args.once)
 
 if __name__=='__main__':main()
