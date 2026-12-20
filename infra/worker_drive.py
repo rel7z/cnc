@@ -125,10 +125,15 @@ def restore_if_enabled(inventory):
 def authorize(profile_path,inventory):
     saved=json.loads(Path(profile_path).read_text());state=secrets.token_urlsafe(32)
     event=threading.Event();outcome={}
+    params={'client_id':saved['client_id'],'redirect_uri':CALLBACK,'response_type':'code','scope':'https://www.googleapis.com/auth/drive','access_type':'offline','prompt':'consent','state':state}
+    if saved.get('preferred_account'):params['login_hint']=saved['preferred_account']
+    auth_url='https://accounts.google.com/o/oauth2/v2/auth?'+urllib.parse.urlencode(params)
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self,*args):pass
         def do_GET(self):
             parsed=urllib.parse.urlsplit(self.path);q=urllib.parse.parse_qs(parsed.query)
+            if self.headers.get('Host')=='localhost:8080' and parsed.path=='/drive-connect' and not event.is_set():
+                self.send_response(302);self.send_header('Location',auth_url);self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Length','0');self.end_headers();return
             if len(self.path)>16384 or event.is_set() or self.headers.get('Host')!='localhost:8080' or parsed.path!='/api/config/gdrive/callback' or not secrets.compare_digest(q.get('state',[''])[0],state):
                 self.send_error(400,'Start a fresh CNC Workers Google connection');return
             try:
@@ -152,16 +157,16 @@ def authorize(profile_path,inventory):
             # Reclaim only CNC Manager's obsolete local callback, never an
             # unknown listener or a cloud service. It can be started again.
             subprocess.run(['launchctl','bootout','gui/'+str(os.getuid())+'/com.cnc.dashboard-manager'],capture_output=True)
-            time.sleep(1)
-        try:server=http.server.ThreadingHTTPServer(('127.0.0.1',8080),Handler)
-        except OSError:raise RuntimeError('Local port 8080 is occupied; no unrelated listener was stopped') from None
+        for attempt in range(20):
+            try:server=http.server.ThreadingHTTPServer(('127.0.0.1',8080),Handler);break
+            except OSError:
+                if attempt==19:raise RuntimeError('Local port 8080 is occupied; no unrelated listener was stopped') from None
+                time.sleep(0.25)
     server.daemon_threads=True
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-    params={'client_id':saved['client_id'],'redirect_uri':CALLBACK,'response_type':'code','scope':'https://www.googleapis.com/auth/drive','access_type':'offline','prompt':'consent','state':state}
-    if saved.get('preferred_account'):params['login_hint']=saved['preferred_account']
     # Private handoff file; never print the authorization URL/state or code.
-    private_json(SUPPORT/'drive-connect.json',{'url':'https://accounts.google.com/o/oauth2/v2/auth?'+urllib.parse.urlencode(params),'created_at':time.time()})
-    webbrowser.open('https://accounts.google.com/o/oauth2/v2/auth?'+urllib.parse.urlencode(params))
+    private_json(SUPPORT/'drive-connect.json',{'url':auth_url,'created_at':time.time()})
+    webbrowser.open('http://localhost:8080/drive-connect')
     print('Google connection ready. Complete consent in the browser; waiting up to 15 minutes.',flush=True)
     try:
         if not event.wait(900):raise RuntimeError('Google login timed out; reconnect when ready')

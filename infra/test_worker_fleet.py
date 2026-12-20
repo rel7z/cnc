@@ -71,6 +71,7 @@ class FileDistributionTests(unittest.TestCase):
    profile={'workers':[{'alias':'worker-1','address':'203.0.113.1','username':'root','port':22,'identity_file':'/private/key path'}]}
    with contextlib.redirect_stdout(io.StringIO()):fleet.export_termius(profile,d)
    csv=(Path(d)/'cnc-workers.csv').read_text();self.assertIn('CNC Workers',csv);self.assertNotIn('Password',csv)
+   securecrt=(Path(d)/'cnc-workers-securecrt.csv').read_text();self.assertIn('session_name,hostname,protocol,port,username,folder,emulation',securecrt);self.assertIn('SSH2',securecrt);self.assertNotIn('password',securecrt.lower())
    self.assertIn('IdentityFile "/private/key path"',(Path(d)/'cnc-workers.sshconfig').read_text())
 
 if __name__=='__main__':unittest.main()

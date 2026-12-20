@@ -46,6 +46,7 @@ not prove they are online; `status` reports actual connection failures.
 **Downloads/CNC Workers/**:
 
 - `cnc-workers.csv`: label, public address, username, port, protocol, group.
+- `cnc-workers-securecrt.csv`: SecureCRT session_name/hostname/SSH2/port/username/folder/emulation fields; import through Tools → Import Settings from Text File.
 - `cnc-workers.sshconfig`: SSH hosts and local identity-file references, with no
   private key bytes or passwords embedded.
 
@@ -139,7 +140,10 @@ PYTHONPATH=infra python3 -m unittest infra/test_worker_fleet.py infra/test_worke
 ## Independent Google Drive uploaders
 
 Run menu **11** once, or `python3 infra/worker_drive.py connect`, and complete
-Google consent with the saved CNC Google account. The existing registered
+Google consent with the saved CNC Google account. During connection,
+`http://localhost:8080/drive-connect` opens the same authorization flow. The
+saved preferred account is used as a login hint, and a different account is
+rejected before its session is saved. The existing registered
 `http://localhost:8080/api/config/gdrive/callback` is retained; no new Google
 Cloud redirect configuration is needed. If the old local CNC Manager owns that
 port, connection setup stops its local managed tunnel only. Cloud jobs continue.

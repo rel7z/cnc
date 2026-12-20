@@ -209,8 +209,12 @@ def export_termius(profile,directory):
    stream.write('Host '+w['alias']+'\n  HostName '+w['address']+'\n  User '+w['username']+'\n  Port '+str(w['port'])+'\n')
    if w.get('identity_file'):stream.write('  IdentityFile '+json.dumps(w['identity_file'])+'\n')
    stream.write('\n')
- for p in (csv_path,ssh_path):p.chmod(0o600)
- print(str(csv_path));print(str(ssh_path))
+ securecrt_path=directory/'cnc-workers-securecrt.csv'
+ with securecrt_path.open('w',newline='') as stream:
+  writer=csv.DictWriter(stream,fieldnames=['session_name','hostname','protocol','port','username','folder','emulation']);writer.writeheader()
+  for w in profile['workers']:writer.writerow(dict(session_name=w['alias'],hostname=w['address'],protocol='SSH2',port=w['port'],username=w['username'],folder='CNC Workers',emulation='xterm'))
+ for p in (csv_path,ssh_path,securecrt_path):p.chmod(0o600)
+ print(str(csv_path));print(str(ssh_path));print(str(securecrt_path))
 
 
 def main(argv=None):
