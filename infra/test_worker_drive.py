@@ -1,4 +1,4 @@
-import contextlib, hashlib, io, json, os, subprocess, sys, tempfile, time, unittest
+import configparser, contextlib, hashlib, io, json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 import worker_drive as drive
@@ -165,5 +165,35 @@ class DriveTests(unittest.TestCase):
             self.assertTrue(json.loads(out.getvalue())['applied'])
             self.assertEqual(json.loads(path.read_text()),dict(original,**watch))
             self.assertEqual(json.loads(next((root/'backups').glob('*/worker.json')).read_text()),original)
+
+    def test_oauth_client_secret_is_written_as_rclone_string_option(self):
+        saved={'client_id':'dummy-client','client_secret':'dummy-raw-secret%with-symbols','parent_folder_id':'DUMMY_ROOT'}
+        token={'access_token':'dummy-access','refresh_token':'dummy-refresh','expiry':'2000-01-01T00:00:00Z'}
+        with patch.object(subprocess,'run') as run:
+            text=drive.rclone_config(saved,token)
+        run.assert_not_called()
+        parsed=configparser.ConfigParser(interpolation=None);parsed.read_string(text)
+        self.assertEqual(parsed['cnc']['client_secret'],saved['client_secret'])
+        self.assertEqual(parsed['cnc']['root_folder_id'],'DUMMY_ROOT')
+        self.assertEqual(json.loads(parsed['cnc']['token']),token)
+
+    def test_credential_repair_retains_remote_settings_and_private_backup(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);path=root/'rclone.conf'
+            path.write_text('[cnc]\ntype = drive\nroot_folder_id = DUMMY_ROOT\nteam_drive = DUMMY_TEAM\nclient_id = old-client\nclient_secret = wrong-format\ntoken = {}\n\n[other]\ntype = local\n')
+            original=path.read_text()
+            credentials={'client_id':'dummy-client','client_secret':'dummy-secret','token':json.dumps({'access_token':'dummy-access'})}
+            payload={'credentials':credentials,'sha256':hashlib.sha256(json.dumps(credentials,sort_keys=True).encode()).hexdigest()}
+            script=drive.UPDATE_CREDENTIALS.replace('/etc/cnc-drive/rclone.conf',str(path))
+            with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),patch.object(subprocess,'run'),contextlib.redirect_stdout(io.StringIO()) as out:
+                exec(compile(script,'dummy-credentials','exec'),{})
+            proof=json.loads(out.getvalue());self.assertTrue(proof['credentials_updated'])
+            parsed=configparser.ConfigParser(interpolation=None);parsed.read(path)
+            self.assertEqual(parsed['cnc']['root_folder_id'],'DUMMY_ROOT');self.assertEqual(parsed['cnc']['team_drive'],'DUMMY_TEAM')
+            self.assertEqual(parsed['other']['type'],'local')
+            for k,v in credentials.items():self.assertEqual(parsed['cnc'][k],v)
+            self.assertEqual((Path(proof['backup'])/path.name).read_text(),original)
+            self.assertEqual(path.stat().st_mode&0o777,0o600)
+            self.assertNotIn('dummy-secret',out.getvalue())
 
 if __name__=='__main__':unittest.main()

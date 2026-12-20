@@ -36,6 +36,25 @@ lama disimpan di /etc/cnc-drive/backups/agent-<timestamp>/; SHA-256 kode terpasa
 diverifikasi. Hasil per worker disimpan privat di Application Support.
 Watcher settings hanya mengirim sources/combine, mempertahankan tujuan Drive
 dan credential. Backup konfigurasi disimpan sebelum setiap penerapan.
+Jika instalasi lama gagal dengan `invalid_client` / `The provided client secret
+is invalid`, pulihkan kredensial dari profil privat tersimpan tanpa provisioning:
+
+```sh
+python3 infra/worker_drive.py repair-credentials
+python3 infra/worker_drive.py verify-drive-dummy
+```
+
+Perintah ini memvalidasi profil dengan refresh Google, memperbarui hanya OAuth
+client_id/client_secret/token, menyimpan backup privat, lalu restart uploader.
+Folder tujuan, sources, dan remote lain tetap dipertahankan. Installer menulis
+client_secret sebagai opsi string OAuth sesuai format rclone, tanpa `obscure`:
+https://rclone.org/drive/#drive-client-secret
+
+verify-drive-dummy mengunggah satu file CNC-DUMMY-*.txt per worker ke subfolder
+_cnc_dummy_checks, kemudian membaca ulang hanya file dummy itu dan mencocokkan
+SHA-256. Folder/file pantauan asli tidak dibuka. File dummy Drive dipertahankan
+agar hasil dapat dilihat pemilik; sumber dummy temporary dibersihkan.
+
 Log watcher ada di Application Support/CNC Workers/drive-settings-watcher.log.
 LaunchAgent: ~/Library/LaunchAgents/com.cnc.workers-drive-settings.plist.
 

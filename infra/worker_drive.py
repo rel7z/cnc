@@ -49,11 +49,10 @@ def refresh(saved):
 
 
 def rclone_config(saved,token):
-    # Rclone obscuring is its standard config representation, not encryption.
-    # Send the secret on stdin, never argv or logs.
-    result=subprocess.run(['rclone','obscure','-'],input=saved['client_secret'],capture_output=True,text=True,check=True)
+    # OAuth client_secret is a string option, not an obscured password option.
+    # rclone passes it directly to Google. Keep it in the private config only.
     cfg=configparser.ConfigParser(interpolation=None)
-    cfg['cnc']={'type':'drive','client_id':saved['client_id'],'client_secret':result.stdout.strip(),'scope':'drive','token':json.dumps(token)}
+    cfg['cnc']={'type':'drive','client_id':saved['client_id'],'client_secret':saved['client_secret'],'scope':'drive','token':json.dumps(token)}
     if saved.get('parent_folder_id'):cfg['cnc']['root_folder_id']=saved['parent_folder_id']
     out=io.StringIO();cfg.write(out);return out.getvalue()
 
@@ -236,11 +235,66 @@ finally:Path(name).unlink(missing_ok=True)
 print(json.dumps({'applied':True,'sha256':actual}))
 '''
 
+UPDATE_CREDENTIALS='''import configparser,hashlib,io,json,os,shutil,subprocess,sys,tempfile,time
+from pathlib import Path
+p=json.load(sys.stdin);q=Path('/etc/cnc-drive/rclone.conf')
+if q.is_symlink() or q.parent.is_symlink():raise RuntimeError('Symlink credentials refused')
+config=configparser.ConfigParser(interpolation=None);config.read(q)
+if not config.has_section('cnc'):raise RuntimeError('Existing Drive remote required')
+backup=q.parent/'backups'/('credentials-'+str(time.time_ns()))
+backup.mkdir(parents=True,mode=0o700);shutil.copy2(q,backup/q.name)
+for key,value in p['credentials'].items():config['cnc'][key]=value
+output=io.StringIO();config.write(output)
+fd,name=tempfile.mkstemp(prefix='.credentials-',dir=q.parent)
+try:
+ with os.fdopen(fd,'w') as out:out.write(output.getvalue());out.flush();os.fsync(out.fileno())
+ os.chmod(name,0o600);os.replace(name,q)
+ saved=configparser.ConfigParser(interpolation=None);saved.read(q)
+ actual=hashlib.sha256(json.dumps({k:saved['cnc'][k] for k in p['credentials']},sort_keys=True).encode()).hexdigest()
+ if actual!=p['sha256']:raise RuntimeError('Credential update verification failed')
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=True)
+ subprocess.run(['systemctl','is-active','--quiet','cnc-drive.service'],check=True)
+except BaseException:
+ shutil.copy2(backup/q.name,q)
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=False)
+ raise
+finally:Path(name).unlink(missing_ok=True)
+print(json.dumps({'credentials_updated':True,'sha256':actual,'backup':str(backup)}))
+'''
+
+VERIFY_DRIVE_DUMMY='''import hashlib,importlib.util,json,os,subprocess,sys,tempfile,time
+from pathlib import Path
+p=json.load(sys.stdin)
+module=importlib.util.spec_from_file_location('cnc_dummy_agent','/opt/cnc-drive/worker_drive_agent.py')
+agent=importlib.util.module_from_spec(module);module.loader.exec_module(agent)
+saved=json.loads(Path('/etc/cnc-drive/worker.json').read_text())
+config={k:saved[k] for k in ('rclone','rclone_config','destination','remote_path','drive_folder_id') if k in saved}
+with tempfile.TemporaryDirectory(prefix='cnc-drive-dummy-google-',dir='/var/lib/cnc-drive') as temporary:
+ root=Path(temporary);source=root/'dummy-source';source.mkdir()
+ name=p['name']
+ if Path(name).name!=name or not name.startswith('CNC-DUMMY-'):raise ValueError('Invalid dummy filename')
+ file=source/name;file.write_text(p['content']);os.utime(file,(time.time()-10,)*2)
+ config.update(state_root=str(root/'dummy-state'),sources=[{'directory':str(source),'include':[name],'prefix':'_cnc_dummy_checks'}])
+ def run(command,**kwargs):
+  for flag in ('--retries','--low-level-retries'):command[command.index(flag)+1]='1'
+  kwargs['timeout']=60
+  return subprocess.run(command,**kwargs)
+ result=agent.cycle(config,run)
+ if result['status']!='connected' or len(result['files'])!=1 or result['files'][0]['status']!='verified':raise RuntimeError('Dummy Google upload failed')
+ relative=(config.get('remote_path') or config['destination']).rstrip('/')+'/_cnc_dummy_checks/'+name
+ command=[config.get('rclone','/usr/bin/rclone'),'--config',config['rclone_config'],'cat','cnc:'+relative,'--retries','1','--low-level-retries','1','--contimeout','15s','--timeout','30s','--log-level','ERROR']
+ if config.get('drive_folder_id'):command+=['--drive-root-folder-id',config['drive_folder_id']]
+ response=subprocess.run(command,capture_output=True,timeout=60)
+ actual=hashlib.sha256(response.stdout).hexdigest()
+ if response.returncode or actual!=p['sha256'] or file.read_text()!=p['content']:raise RuntimeError('Dummy Google readback mismatch')
+ print(json.dumps({'verified':True,'sha256':actual,'dummy_path':relative,'drive_folder_id':config.get('drive_folder_id'),'bytes':len(response.stdout)}))
+'''
+
 
 def update_existing(inventory, script, payload, success_key):
     def update(worker):
         try:
-            response=subprocess.run(['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(payload),capture_output=True,text=True,timeout=120,env=environment(inventory))
+            response=subprocess.run(['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(payload),capture_output=True,text=True,timeout=180 if success_key=='verified' else 120,env=environment(inventory))
             if response.returncode:raise RuntimeError('SSH update failed')
             result=json.loads(response.stdout)
             if not result.get(success_key) or result.get('sha256')!=payload['sha256']:raise ValueError('Update verification failed')
@@ -248,7 +302,8 @@ def update_existing(inventory, script, payload, success_key):
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):return worker['alias'],{success_key:False}
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:results=dict(pool.map(update,inventory['workers']))
     for alias,result in sorted(results.items()):print(alias+': '+('verified' if result.get(success_key) else 'update failed; will retry'),flush=True)
-    private_json(SUPPORT/('drive-agent-patch.json' if success_key=='installed' else 'drive-watch-apply.json'),results)
+    receipt={'installed':'drive-agent-patch.json','applied':'drive-watch-apply.json','credentials_updated':'drive-credentials-repair.json','verified':'drive-dummy-google-proof.json'}[success_key]
+    private_json(SUPPORT/receipt,results)
     if not all(r.get(success_key) for r in results.values()):raise RuntimeError('Some workers could not be updated')
     return results
 
@@ -256,6 +311,23 @@ def update_existing(inventory, script, payload, success_key):
 def patch_agent(inventory):
     data=Path(__file__).with_name('worker_drive_agent.py').read_text()
     return update_existing(inventory,PATCH_AGENT,{'agent':data,'sha256':hashlib.sha256(data.encode()).hexdigest(),'verify':DUMMY_VERIFY},'installed')
+
+
+def repair_credentials(inventory):
+    settings=json.loads(SETTINGS.read_text())
+    if not settings.get('enabled'):raise RuntimeError('Drive is not enabled')
+    saved=json.loads(Path(settings['profile']).read_text())
+    token=refresh(saved)
+    credentials={'client_id':saved['client_id'],'client_secret':saved['client_secret'],'token':json.dumps(token)}
+    sha=hashlib.sha256(json.dumps(credentials,sort_keys=True).encode()).hexdigest()
+    # Merge only OAuth fields. Keep each worker's remote/root folder settings.
+    return update_existing(inventory,UPDATE_CREDENTIALS,{'credentials':credentials,'sha256':sha},'credentials_updated')
+
+
+def verify_drive_dummy(inventory):
+    content='CNC Google Drive verification: dummy content only.\n'
+    payload={'name':'CNC-DUMMY-'+str(time.time_ns())+'.txt','content':content,'sha256':hashlib.sha256(content.encode()).hexdigest()}
+    return update_existing(inventory,VERIFY_DRIVE_DUMMY,payload,'verified')
 
 
 def apply_watch(inventory, watch):
@@ -386,8 +458,10 @@ def authorize(profile_path,inventory):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch','repair-credentials','verify-drive-dummy']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
     if args.action=='patch':patch_agent(inventory);return
+    if args.action=='repair-credentials':repair_credentials(inventory);return
+    if args.action=='verify-drive-dummy':verify_drive_dummy(inventory);return
     if args.action in ('watch','install-watch'):
         if not args.watch_file:raise ValueError('Choose a JSON watch file with --watch-file')
         if args.action=='watch':watch_settings(inventory,args.watch_file,inventory_loader=lambda:profile(args.profile))
