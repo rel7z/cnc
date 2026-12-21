@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install read-only encrypted SNMPv3 metrics on the owned worker fleet."""
-import argparse,concurrent.futures,json,os,re,secrets,shlex,shutil,subprocess,time,uuid
+import argparse,concurrent.futures,json,os,re,secrets,shlex,shutil,subprocess,tempfile,time,uuid
 from pathlib import Path
 from worker_fleet import SUPPORT,private_json,profile,selected,options,environment
 
@@ -20,8 +20,12 @@ def secret():
 def client_config():
     data=secret();CLIENT.mkdir(parents=True,exist_ok=True,mode=0o700)
     path=CLIENT/'snmp.conf';body='\n'.join(['defVersion 3','defSecurityName '+data['username'],'defSecurityLevel authPriv','defAuthType SHA-256','defPrivType AES','defAuthPassphrase '+data['auth'],'defPrivPassphrase '+data['privacy']])+'\n'
-    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600);os.fchmod(fd,0o600)
-    with os.fdopen(fd,'w') as out:out.write(body)
+    if path.is_symlink():raise ValueError('Symlink SNMP client configuration refused')
+    fd,name=tempfile.mkstemp(prefix='.snmp-',dir=CLIENT)
+    try:
+        with os.fdopen(fd,'w') as out:out.write(body);out.flush();os.fsync(out.fileno())
+        os.chmod(name,0o600);os.replace(name,path)
+    finally:Path(name).unlink(missing_ok=True)
     return data
 
 
@@ -84,7 +88,7 @@ if previous.get('generation')!=s['generation']:
  body='\n'.join(line for line in body.splitlines() if not (line.lstrip().startswith(('usmUser','createUser')) and '"'+s['username']+'"' in line))+'\n'
  body+='createUser '+s['username']+' SHA-256 '+s['auth']+' AES '+s['privacy']+'\n'
  install(persistent,body);user=pwd.getpwnam('Debian-snmp');os.chown(persistent,user.pw_uid,user.pw_gid)
-install('/etc/systemd/system/snmpd.service.d/cnc.conf','[Service]\nRestart=always\nRestartSec=5\nMemoryMax=128M\n',0o644)
+install('/etc/systemd/system/snmpd.service.d/cnc.conf','[Unit]\nStartLimitIntervalSec=0\nWants=network-online.target\nAfter=network-online.target\n[Service]\nRestart=always\nRestartSec=5\nCPUWeight=200\nMemoryMax=256M\nOOMScoreAdjust=-250\nOOMPolicy=kill\n',0o644)
 subprocess.run(['systemctl','daemon-reload'],check=True)
 subprocess.run(['systemctl','enable','snmpd'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 subprocess.run(['systemctl','restart','snmpd'],check=True)

@@ -238,3 +238,8 @@ berproperti sama untuk memeriksa: upload/readback dummy ke Google, penolakan
 write di /etc, restart setelah crash, dan drain SIGTERM. Timer cleanup independen
 membatasi unit tes jika SSH putus. Service produksi tidak dimatikan oleh tes.
 Hanya sumber dummy yang dibuka, hasil checksum disimpan privat di Application Support.
+
+Pemulihan: file sumber yang hilang/tidak terbaca dicatat sebagai source_unavailable
+dan file berikutnya tetap diproses. Konfigurasi client SNMP ditulis atomik dengan
+mode 0600. Layanan SNMP restart otomatis tanpa batas start-rate, termasuk setelah
+OOM, dan menunggu network-online. SNMPv3 authPriv SHA-256/AES tetap wajib.

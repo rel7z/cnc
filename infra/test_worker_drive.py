@@ -81,6 +81,18 @@ class DriveTests(unittest.TestCase):
             def changing(a,b,*args):real(a,b,*args);source.write_text('changed')
             with patch.object(agent.shutil,'copyfileobj',side_effect=changing):self.assertIsNone(agent.snapshot(source,root/'state'))
             self.assertEqual(list((root/'state').glob('upload-*')),[])
+
+    def test_unreadable_source_does_not_block_the_next_upload(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);cfg=self.fixture(root);other=root/'files/z.txt';other.write_text('dummy next\n');os.utime(other,(time.time()-10,)*2)
+            cfg['sources'][0]['include']=['*.txt'];original=agent.snapshot;calls=[]
+            def snapshot(path,state):
+                if path.name=='wordpress.txt':raise PermissionError('dummy unreadable')
+                return original(path,state)
+            with patch.object(agent,'snapshot',side_effect=snapshot):
+                result=agent.cycle(cfg,lambda command,**kwargs:(calls.append(command) or subprocess.CompletedProcess(command,0,'','')))
+            self.assertEqual([x['status'] for x in result['files']],['source_unavailable','verified'])
+            self.assertEqual(len(calls),1);self.assertTrue(other.exists())
     def test_authorization_failure_redacts_provider_output(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);cfg=self.fixture(root)

@@ -1,10 +1,21 @@
-import json, math, shutil, subprocess, socket, threading, time, types, unittest, urllib.error, urllib.request
+import json, math, shutil, subprocess, socket, tempfile, threading, time, types, unittest, urllib.error, urllib.request
+from pathlib import Path
 from unittest.mock import patch
 import worker_traffic as traffic
 import worker_snmp as snmp
 from worker_traffic_sample import counters
 
 class TrafficTests(unittest.TestCase):
+ def test_snmp_client_failed_replace_keeps_last_good_private_configuration(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);path=root/'snmp.conf';path.write_text('last-good')
+   dummy={'username':'dummy_user','auth':'dummy_authentication','privacy':'dummy_privacy','generation':'dummy_generation'}
+   with patch.object(snmp,'CLIENT',root),patch.object(snmp,'secret',return_value=dummy):
+    with patch.object(snmp.os,'replace',side_effect=OSError('dummy write failure')):
+     with self.assertRaises(OSError):snmp.client_config()
+    self.assertEqual(path.read_text(),'last-good');self.assertEqual(list(root.glob('.snmp-*')),[])
+    snmp.client_config();self.assertEqual(path.stat().st_mode&0o777,0o600)
+    self.assertIn('defSecurityLevel authPriv',path.read_text());self.assertIn('defAuthType SHA-256',path.read_text())
  def tracker(self):
   now=[0.0];t=traffic.Traffic(lambda:now[0]);t.configure([{'alias':'worker-01','address':'203.0.113.1'},{'alias':'worker-02','address':'203.0.113.2'}]);return t,now
  def test_rates_use_actual_elapsed_time_and_aggregate(self):

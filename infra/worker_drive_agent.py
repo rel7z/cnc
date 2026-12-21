@@ -100,7 +100,10 @@ def cycle(config, run=subprocess.run, check=lambda: None):
     check()
     for source,relative in candidates(config):
         check()
-        snap=snapshot(source,state)
+        try:snap=snapshot(source,state)
+        except OSError:
+            result['status']='source_unavailable';result['files'].append({'name':relative,'status':'source_unavailable'})
+            continue
         if snap is None:continue
         try:
             check()
