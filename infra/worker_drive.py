@@ -8,7 +8,17 @@ PROFILE=Path.home()/'Library/Application Support/CNC Manager/drive-oauth-profile
 SETTINGS=SUPPORT/'drive.json'
 WATCH_SETTINGS=SUPPORT/'drive-watch.json'
 SSH_SETTINGS=SUPPORT/'drive-ssh.json'
+NETWORK_SETTINGS=SUPPORT/'fleet-network.json'
 CALLBACK='http://localhost:8080/api/config/gdrive/callback'
+SLICE='''[Unit]
+Description=CNC Drive protected resources
+[Slice]
+CPUWeight=500
+IOWeight=500
+MemoryAccounting=yes
+MemoryMin=64M
+MemoryLow=128M
+'''
 UNIT='''[Unit]
 Description=CNC worker independent Google Drive uploader
 After=network-online.target
@@ -19,31 +29,93 @@ Type=simple
 ExecStart=/usr/bin/python3 /opt/cnc-drive/worker_drive_agent.py
 Restart=always
 RestartSec=5
+TimeoutStopSec=660
+KillMode=mixed
+Slice=cncdrive.slice
 UMask=0077
-Nice=10
-IOSchedulingClass=idle
-MemoryMax=256M
+CPUWeight=500
+IOWeight=500
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+MemoryAccounting=yes
+MemoryMin=64M
+MemoryLow=128M
+MemoryHigh=512M
+MemoryMax=1G
+OOMScoreAdjust=-500
 OOMPolicy=kill
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=/etc/cnc-drive /var/lib/cnc-drive
 [Install]
 WantedBy=multi-user.target
 '''
 
 
-def drive_options(inventory, worker):
-    """Route Drive operations through the saved jump host, except the host itself."""
-    base=[value.replace('ConnectTimeout=8','ConnectTimeout=30') for value in options(inventory)]
+def jump_host(inventory):
     saved=json.loads(SSH_SETTINGS.read_text()) if SSH_SETTINGS.exists() else {}
     jump=saved.get('jump_host') if saved.get('fleet_id')==inventory.get('fleet_id') else None
+    if jump and jump not in {w['alias'] for w in inventory['workers']}:raise ValueError('Saved Drive jump host is not in this fleet')
+    return jump
+
+
+def jump_socket(inventory, jump):
+    digest=hashlib.sha256((inventory.get('fleet_id','')+'\0'+inventory['ssh_config']+'\0'+jump).encode()).hexdigest()[:16]
+    return SUPPORT/'ssh-control'/digest
+
+
+def ssh_base(inventory):
+    return [value.replace('ConnectTimeout=8','ConnectTimeout=30') for value in options(inventory)]
+
+
+def ensure_drive_jump(inventory):
+    jump=jump_host(inventory)
+    if not jump:return
+    path=jump_socket(inventory,jump)
+    if path.parent.is_symlink():raise ValueError('Symlink SSH control directory refused')
+    path.parent.mkdir(parents=True,exist_ok=True,mode=0o700);path.parent.chmod(0o700)
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        base=['ssh',*ssh_base(inventory),'-S',str(path)]
+        env=environment(inventory)
+        if subprocess.run(base+['-O','check',jump],capture_output=True,timeout=5,env=env).returncode==0:return
+        if path.exists():
+            if not path.is_socket():raise ValueError('Unsafe SSH control path')
+            path.unlink()
+        response=subprocess.run(base+['-o','ControlMaster=yes','-o','ControlPersist=300','-N','-f',jump],capture_output=True,timeout=45,env=env,stdin=subprocess.DEVNULL)
+        if response.returncode:raise RuntimeError('Jump host connection could not be established')
+        if subprocess.run(base+['-O','check',jump],capture_output=True,timeout=5,env=env).returncode:raise RuntimeError('Jump host control connection is not ready')
+
+
+def drive_options(inventory, worker):
+    """Reuse one authenticated jump connection; retain strict target host keys."""
+    base=ssh_base(inventory);jump=jump_host(inventory)
     if jump:
-        if jump not in {w['alias'] for w in inventory['workers']}:raise ValueError('Saved Drive jump host is not in this fleet')
+        control=['-S',str(jump_socket(inventory,jump)),'-o','ControlMaster=auto','-o','ControlPersist=300']
         if jump!=worker['alias']:
-            proxy=shlex.join(['ssh',*base,'-W','[%h]:%p',jump])
-            return [*base,'-o','ProxyCommand='+proxy]
+            network=json.loads(NETWORK_SETTINGS.read_text()) if NETWORK_SETTINGS.exists() else {}
+            peers=network.get('workers',{}) if network.get('fleet_id')==inventory.get('fleet_id') else {}
+            peer=peers.get(worker['alias'],{});gateway=peers.get(jump,{})
+            target=[]
+            if peer.get('address')==worker.get('address') and peer.get('private_address') and peer.get('vpc_uuid') and peer['vpc_uuid']==gateway.get('vpc_uuid'):
+                target=['-o','HostName='+peer['private_address'],'-o','HostKeyAlias='+worker['address']]
+            proxy=shlex.join(['ssh',*base,*control,'-W','[%h]:%p',jump])
+            return [*base,*target,'-o','ProxyCommand='+proxy]
+        return [*base,*control]
     return base
 
 
@@ -54,6 +126,7 @@ def set_jump_host(inventory, alias):
 
 
 def drive_remote(inventory, worker, command, timeout=30):
+    ensure_drive_jump(inventory)
     code,out,error=bounded_command(['ssh',*drive_options(inventory,worker),worker['alias'],command],timeout,environment(inventory))
     if code:raise RuntimeError('Drive SSH exit '+str(code)+': '+(error.strip() or out.strip() or 'command failed')[-2000:])
     return out.strip()
@@ -131,7 +204,7 @@ for directory in ['/etc/cnc-drive','/var/lib/cnc-drive','/opt/cnc-drive','/root/
  if q.is_symlink():raise RuntimeError('Symlink installation refused')
  q.mkdir(parents=True,exist_ok=True,mode=0o700)
 backup=Path('/etc/cnc-drive/backups')/str(time.time_ns())
-for path,content,mode in [('/opt/cnc-drive/worker_drive_agent.py',p['agent'],0o700),('/opt/cnc-drive/worker_drive_combine.py',p['combiner'],0o700),('/etc/systemd/system/cnc-drive.service',p['unit'],0o644),('/etc/cnc-drive/worker.json',json.dumps(p['settings']),0o600)]+([('/etc/cnc-drive/rclone.conf',p['credentials'],0o600)] if p.get('credentials') else []):
+for path,content,mode in [('/opt/cnc-drive/worker_drive_agent.py',p['agent'],0o700),('/opt/cnc-drive/worker_drive_combine.py',p['combiner'],0o700),('/etc/systemd/system/cncdrive.slice',p['slice'],0o644),('/etc/systemd/system/cnc-drive.service',p['unit'],0o644),('/etc/cnc-drive/worker.json',json.dumps(p['settings']),0o600)]+([('/etc/cnc-drive/rclone.conf',p['credentials'],0o600)] if p.get('credentials') else []):
  q=Path(path)
  if q.is_symlink():raise RuntimeError('Symlink configuration refused')
  if q.exists():
@@ -158,10 +231,11 @@ print(json.dumps({'installed':True,'credentials':bool(p.get('credentials')),'ser
 
 
 def deploy(inventory, credentials=None, folder_id=None, update_watch=False):
+    ensure_drive_jump(inventory)
     agent=Path(__file__).with_name('worker_drive_agent.py').read_text()
     combiner=Path(__file__).with_name('worker_drive_combine.py').read_text()
     def install(worker):
-        payload={'agent':agent,'combiner':combiner,'unit':UNIT,'settings':worker_settings(inventory,worker,folder_id),'credentials':credentials,'update_watch':update_watch}
+        payload={'agent':agent,'combiner':combiner,'unit':UNIT,'slice':SLICE,'settings':worker_settings(inventory,worker,folder_id),'credentials':credentials,'update_watch':update_watch}
         command=['ssh',*drive_options(inventory,worker),worker['alias'],'python3 -c '+shlex.quote(INSTALL)]
         try:
             result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=600,env=environment(inventory))
@@ -271,6 +345,64 @@ finally:Path(name).unlink(missing_ok=True)
 print(json.dumps({'combiner_installed':True,'sha256':actual,'backup':str(backup),'syntax_verified':True}))
 '''
 
+PATCH_SERVICE='''import hashlib,json,os,shutil,subprocess,sys,tempfile,time
+from pathlib import Path
+p=json.load(sys.stdin)
+allowed={'/opt/cnc-drive/worker_drive_agent.py','/etc/systemd/system/cnc-drive.service','/etc/systemd/system/cncdrive.slice'}
+if set(p['files'])!=allowed:raise RuntimeError('Invalid service patch paths')
+expected={name:hashlib.sha256(item['content'].encode()).hexdigest() for name,item in p['files'].items()}
+if hashlib.sha256(json.dumps(expected,sort_keys=True).encode()).hexdigest()!=p['sha256']:raise RuntimeError('Service payload checksum mismatch')
+compile(p['files']['/opt/cnc-drive/worker_drive_agent.py']['content'],'worker_drive_agent.py','exec')
+backup=Path('/etc/cnc-drive/backups')/('service-'+str(time.time_ns()));backup.mkdir(parents=True,mode=0o700)
+previous={};changed=[]
+def verify():
+ fields=['ActiveState','SubState','CPUWeight','IOWeight','MemoryMin','MemoryLow','MemoryHigh','MemoryMax','OOMScoreAdjust','NoNewPrivileges','ProtectSystem','ProtectHome','KillMode','Restart','Slice','ControlGroup']
+ r=subprocess.run(['systemctl','show','cnc-drive.service','--no-pager','--property='+','.join(fields)],capture_output=True,text=True,check=True)
+ values=dict(line.split('=',1) for line in r.stdout.splitlines() if '=' in line)
+ required={'ActiveState':'active','SubState':'running','CPUWeight':'500','IOWeight':'500','MemoryMin':str(64*1024*1024),'MemoryLow':str(128*1024*1024),'MemoryHigh':str(512*1024*1024),'MemoryMax':str(1024*1024*1024),'OOMScoreAdjust':'-500','NoNewPrivileges':'yes','ProtectSystem':'strict','ProtectHome':'read-only','KillMode':'mixed','Restart':'always','Slice':'cncdrive.slice'}
+ if any(values.get(k)!=v for k,v in required.items()):raise RuntimeError('Service protection verification failed')
+ for group in ('cncdrive.slice',values['ControlGroup'].lstrip('/')):
+  actual=(Path('/sys/fs/cgroup')/group/'memory.low').read_text().strip()
+  if int(actual)!=128*1024*1024:raise RuntimeError('Kernel memory protection not applied')
+ subprocess.run(['systemctl','is-enabled','--quiet','cnc-drive.service'],check=True)
+ return values
+unchanged=all(Path(name).is_file() and not Path(name).is_symlink() and hashlib.sha256(Path(name).read_bytes()).hexdigest()==sha for name,sha in expected.items())
+if unchanged:
+ try:
+  properties=verify()
+  print(json.dumps({'service_hardened':True,'sha256':p['sha256'],'unchanged':True,'properties':properties}));sys.exit(0)
+ except (OSError,RuntimeError,subprocess.SubprocessError):pass
+try:
+ for name,item in p['files'].items():
+  q=Path(name)
+  if q.is_symlink() or q.parent.is_symlink() or not q.parent.is_dir():raise RuntimeError('Unsafe service patch path')
+  previous[name]=q.exists()
+  if q.exists():shutil.copy2(q,backup/q.name)
+  fd,tmp=tempfile.mkstemp(prefix='.protect-',dir=q.parent)
+  try:
+   with os.fdopen(fd,'w') as out:out.write(item['content']);out.flush();os.fsync(out.fileno())
+   os.chmod(tmp,item['mode']);os.replace(tmp,q);changed.append(name)
+  finally:Path(tmp).unlink(missing_ok=True)
+ (backup/'rollback.json').write_text(json.dumps(previous));(backup/'rollback.json').chmod(0o600)
+ subprocess.run(['systemd-analyze','verify','/etc/systemd/system/cncdrive.slice','/etc/systemd/system/cnc-drive.service'],check=True,capture_output=True,text=True)
+ subprocess.run(['systemctl','daemon-reload'],check=True)
+ subprocess.run(['systemctl','enable','cnc-drive.service'],check=True,capture_output=True)
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=True,timeout=700)
+ time.sleep(1)
+ properties=verify()
+ actual={name:hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in expected}
+ if actual!=expected:raise RuntimeError('Installed service checksum mismatch')
+except BaseException:
+ for name in reversed(changed):
+  q=Path(name)
+  if previous[name]:shutil.copy2(backup/q.name,q)
+  else:q.unlink(missing_ok=True)
+ subprocess.run(['systemctl','daemon-reload'],check=False)
+ subprocess.run(['systemctl','restart','cnc-drive.service'],check=False,timeout=700)
+ raise
+print(json.dumps({'service_hardened':True,'sha256':p['sha256'],'backup':str(backup),'properties':properties}))
+'''
+
 UPDATE_WATCH='''import hashlib,json,os,shutil,sys,tempfile,time
 from pathlib import Path
 p=json.load(sys.stdin);q=Path('/etc/cnc-drive/worker.json')
@@ -349,11 +481,12 @@ with tempfile.TemporaryDirectory(prefix='cnc-drive-dummy-google-',dir='/var/lib/
 
 
 def update_existing(inventory, script, payload, success_key):
+    ensure_drive_jump(inventory)
     def update(worker):
         try:
             worker_payload=dict(payload)
-            if success_key=='applied':worker_payload.update(worker_alias=worker['alias'],workers=sorted(w['alias'] for w in inventory['workers']))
-            response=subprocess.run(['ssh',*drive_options(inventory,worker),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(worker_payload),capture_output=True,text=True,timeout=180 if success_key=='verified' else 120,env=environment(inventory))
+            if success_key in ('applied','service_verified'):worker_payload.update(worker_alias=worker['alias'],workers=sorted(w['alias'] for w in inventory['workers']))
+            response=subprocess.run(['ssh',*drive_options(inventory,worker),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(worker_payload),capture_output=True,text=True,timeout=780 if success_key=='service_hardened' else 240 if success_key=='service_verified' else 180 if success_key=='verified' else 120,env=environment(inventory))
             if response.returncode:raise RuntimeError('SSH update failed')
             result=json.loads(response.stdout)
             if not result.get(success_key) or result.get('sha256')!=payload['sha256']:raise ValueError('Update verification failed')
@@ -361,7 +494,7 @@ def update_existing(inventory, script, payload, success_key):
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):return worker['alias'],{success_key:False}
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:results=dict(pool.map(update,inventory['workers']))
     for alias,result in sorted(results.items()):print(alias+': '+('verified' if result.get(success_key) else 'update failed; will retry'),flush=True)
-    receipt={'installed':'drive-agent-patch.json','combiner_installed':'drive-combiner-patch.json','applied':'drive-watch-apply.json','credentials_updated':'drive-credentials-repair.json','verified':'drive-dummy-google-proof.json'}[success_key]
+    receipt={'installed':'drive-agent-patch.json','combiner_installed':'drive-combiner-patch.json','service_hardened':'drive-service-protection.json','service_verified':'drive-service-verification.json','applied':'drive-watch-apply.json','credentials_updated':'drive-credentials-repair.json','verified':'drive-dummy-google-proof.json'}[success_key]
     private_json(SUPPORT/receipt,results)
     if not all(r.get(success_key) for r in results.values()):raise RuntimeError('Some workers could not be updated')
     return results
@@ -375,6 +508,20 @@ def patch_agent(inventory):
 def patch_combiner(inventory):
     data=Path(__file__).with_name('worker_drive_combine.py').read_text()
     return update_existing(inventory,PATCH_COMBINER,{'agent':data,'sha256':hashlib.sha256(data.encode()).hexdigest()},'combiner_installed')
+
+
+def protect_service(inventory):
+    files={'/opt/cnc-drive/worker_drive_agent.py':{'content':Path(__file__).with_name('worker_drive_agent.py').read_text(),'mode':0o700},'/etc/systemd/system/cnc-drive.service':{'content':UNIT,'mode':0o644},'/etc/systemd/system/cncdrive.slice':{'content':SLICE,'mode':0o644}}
+    digests={name:hashlib.sha256(item['content'].encode()).hexdigest() for name,item in files.items()}
+    sha=hashlib.sha256(json.dumps(digests,sort_keys=True).encode()).hexdigest()
+    return update_existing(inventory,PATCH_SERVICE,{'files':files,'sha256':sha},'service_hardened')
+
+
+def verify_service(inventory):
+    content='CNC service protection: dummy content only.\n'
+    payload={'unit':UNIT,'content':content,'sha256':hashlib.sha256(content.encode()).hexdigest()}
+    script=Path(__file__).with_name('worker_drive_service_check.py').read_text()
+    return update_existing(inventory,script,payload,'service_verified')
 
 
 def repair_credentials(inventory):
@@ -526,7 +673,7 @@ def authorize(profile_path,inventory):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch','repair-credentials','verify-drive-dummy','patch-combiner','set-jump-host']);parser.add_argument('--skip-initial-apply',action='store_true');parser.add_argument('--jump-host');parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch','repair-credentials','verify-drive-dummy','patch-combiner','set-jump-host','protect-service','verify-service']);parser.add_argument('--skip-initial-apply',action='store_true');parser.add_argument('--jump-host');parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
     if args.action=='set-jump-host':
         if not args.jump_host:raise ValueError('Choose --jump-host WORKER_ALIAS, or none')
         set_jump_host(inventory,args.jump_host)
@@ -534,6 +681,8 @@ def main():
         return
     if args.action=='patch':patch_agent(inventory);return
     if args.action=='patch-combiner':patch_combiner(inventory);return
+    if args.action=='protect-service':protect_service(inventory);return
+    if args.action=='verify-service':verify_service(inventory);return
     if args.action=='repair-credentials':repair_credentials(inventory);return
     if args.action=='verify-drive-dummy':verify_drive_dummy(inventory);return
     if args.action in ('watch','install-watch'):

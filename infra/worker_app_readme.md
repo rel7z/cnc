@@ -210,3 +210,31 @@ Monitoring dan provisioning worker tetap memakai koneksi yang sudah ada.
 Dengan --watch-file, watcher Mac dimuat ulang memakai rute baru tanpa menerapkan
 ulang JSON pada startup, sehingga edit langsung di server dipertahankan. Edit
 JSON Desktop berikutnya tetap diterapkan otomatis seperti biasa.
+
+## Perlindungan layanan Drive
+
+`python3 infra/worker_drive.py protect-service` memasang kode agent, unit systemd,
+dan cncdrive.slice tanpa mengganti worker.json atau rclone.conf. Backup dipertahankan;
+unit diverifikasi sebelum reload, lalu checksum, properti service, dan memory.low
+kernel diperiksa. Validasi gagal mengembalikan artefak sebelumnya.
+
+Drive memiliki slice tersendiri: CPU/IO weight 500, memory.min 64 MiB dan memory.low
+128 MiB pada slice serta service, memory.high 512 MiB dan memory.max 1 GiB.
+OOMScoreAdjust -500 mengurangi peluang dipilih kernel OOM killer; cgroup OOM
+mematikan grup Drive lalu systemd memulai ulang. Restart=always tidak dibatasi
+StartLimit. Service enabled saat boot. Sumber tetap tersedia untuk retry.
+
+Filesystem read-only di luar /etc/cnc-drive, /var/lib/cnc-drive dan private /tmp.
+Home hanya bisa dibaca; tidak ada privilege escalation, akses kernel/control group
+atau perangkat fisik. Capability dibatasi untuk membaca sumber yang diizinkan.
+
+SIGTERM menyelesaikan transfer aktif sebelum keluar dan tidak memulai transfer
+berikutnya. KillMode=mixed dan TimeoutStopSec=660 memberi waktu untuk transfer
+berbatas 600 detik beserta cleanup; systemd tetap dapat menghentikan proses macet.
+Kegagalan jaringan/Google tetap dilaporkan dan dicoba ulang tanpa menghapus sumber.
+
+`python3 infra/worker_drive.py verify-service` membuat unit systemd terisolasi
+berproperti sama untuk memeriksa: upload/readback dummy ke Google, penolakan
+write di /etc, restart setelah crash, dan drain SIGTERM. Timer cleanup independen
+membatasi unit tes jika SSH putus. Service produksi tidak dimatikan oleh tes.
+Hanya sumber dummy yang dibuka, hasil checksum disimpan privat di Application Support.

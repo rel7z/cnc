@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Worker-local Drive uploader; never deletes source or remote files."""
-import argparse, fnmatch, hashlib, json, os, shutil, stat, subprocess, tempfile, time
+import argparse, fnmatch, hashlib, json, os, shutil, signal, stat, subprocess, tempfile, time
 from pathlib import Path
 
 
@@ -56,6 +56,10 @@ def snapshot(source, directory):
 
 class ReloadConfiguration(BaseException):
     """Unwind uploads and combine scratch before loading new settings."""
+
+
+class StopRequested(BaseException):
+    """Finish the active transfer, then unwind before starting another one."""
 
 
 def configuration_changed(path, config):
@@ -117,15 +121,22 @@ def cycle(config, run=subprocess.run, check=lambda: None):
     return result
 
 
-def serve(config_path, once=False):
+def serve(config_path, once=False, stopping=lambda: False):
     while True:
+        if stopping():return
         config=None
         try:
             config=json.loads(Path(config_path).read_text())
             def check():
                 if configuration_changed(config_path,config):raise ReloadConfiguration()
-            def run(command, **kwargs):return run_reloading(command,check,**kwargs)
-            result=cycle(config,run,check)
+            def guard():
+                if stopping():raise StopRequested()
+                check()
+            def run(command, **kwargs):
+                guard()
+                return run_reloading(command,check,**kwargs)
+            result=cycle(config,run,guard)
+            guard()
             if config.get('combine',{}).get('enabled'):
                 from worker_drive_combine import cycle as combine_cycle
                 try:result['combine']=combine_cycle(config,run)
@@ -136,17 +147,24 @@ def serve(config_path, once=False):
         except ReloadConfiguration:
             print('Drive: configuration changed; reloading',flush=True)
             continue
+        except StopRequested:
+            print('Drive: active transfer finished; stopping',flush=True)
+            return
         except Exception as error:print('Drive: local error '+type(error).__name__+'; retrying',flush=True)
         if once:return
         # Wake on settings edits, including during the normal 60-second idle.
         deadline=time.monotonic()+60
         while time.monotonic()<deadline:
+            if stopping():return
             time.sleep(0.5)
             if config is None or configuration_changed(config_path,config):break
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--config',type=Path,default=Path('/etc/cnc-drive/worker.json'));parser.add_argument('--once',action='store_true');args=parser.parse_args()
-    serve(args.config,args.once)
+    requested=[False]
+    def stop(signum,frame):requested[0]=True
+    signal.signal(signal.SIGTERM,stop)
+    serve(args.config,args.once,lambda:requested[0])
 
 if __name__=='__main__':main()

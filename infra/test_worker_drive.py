@@ -1,4 +1,4 @@
-import configparser, contextlib, hashlib, io, json, os, shlex, subprocess, sys, tempfile, time, unittest
+import configparser, contextlib, hashlib, io, json, os, shlex, signal, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 import worker_drive as drive
@@ -10,6 +10,17 @@ class DriveTests(unittest.TestCase):
         self.private=tempfile.TemporaryDirectory();self.addCleanup(self.private.cleanup)
         patcher=patch.object(drive,'WATCH_SETTINGS',Path(self.private.name)/'watch.json');patcher.start();self.addCleanup(patcher.stop)
         ssh=patch.object(drive,'SSH_SETTINGS',Path(self.private.name)/'drive-ssh.json');ssh.start();self.addCleanup(ssh.stop)
+        network=patch.object(drive,'NETWORK_SETTINGS',Path(self.private.name)/'network.json');network.start();self.addCleanup(network.stop)
+
+    def test_private_jump_keeps_the_trusted_public_host_key_identity(self):
+        inventory={'fleet_id':'dummy-fleet','ssh_config':'/dummy/config','workers':[{'alias':'worker-01','address':'192.0.2.1'},{'alias':'worker-02','address':'192.0.2.2'}]}
+        with contextlib.redirect_stdout(io.StringIO()):drive.set_jump_host(inventory,'worker-02')
+        peers={'worker-01':{'address':'192.0.2.1','private_address':'10.0.0.1','vpc_uuid':'same-vpc'},'worker-02':{'address':'192.0.2.2','private_address':'10.0.0.2','vpc_uuid':'same-vpc'}}
+        drive.NETWORK_SETTINGS.write_text(json.dumps({'fleet_id':'dummy-fleet','workers':peers}))
+        args=drive.drive_options(inventory,inventory['workers'][0])
+        self.assertIn('HostName=10.0.0.1',args);self.assertIn('HostKeyAlias=192.0.2.1',args);self.assertIn('StrictHostKeyChecking=yes',args)
+        peers['worker-01']['vpc_uuid']='different-vpc';drive.NETWORK_SETTINGS.write_text(json.dumps({'fleet_id':'dummy-fleet','workers':peers}))
+        self.assertFalse(any(a.startswith('HostName=') for a in drive.drive_options(inventory,inventory['workers'][0])))
 
     def test_drive_jump_routes_target_but_not_jump_host_and_keeps_host_checks(self):
         inventory={'fleet_id':'dummy-fleet','ssh_config':'/dummy path/ssh_config','workers':[{'alias':'worker-01'},{'alias':'worker-02'}]}
@@ -142,6 +153,53 @@ class DriveTests(unittest.TestCase):
 
     def test_deployment_dummy_verifier_uses_temporary_sources(self):
         exec(compile(drive.DUMMY_VERIFY,'dummy-verification','exec'),{'q':Path(agent.__file__)})
+
+    def test_sigterm_finishes_active_transfer_without_starting_next_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);cfg=self.fixture(root);source=root/'files'
+            (source/'wordpress.txt').rename(source/'a.txt');(source/'b.txt').write_text('second dummy\n');os.utime(source/'b.txt',(time.time()-10,)*2)
+            cfg['sources'][0]['include']=['*.txt'];started=root/'started';release=root/'release';trace=root/'trace'
+            fake=root/'rclone'
+            fake.write_text('#!'+sys.executable+'\nimport sys,time\nfrom pathlib import Path\n'
+                +'Path('+repr(str(started))+').touch()\ndeadline=time.monotonic()+8\n'
+                +'while not Path('+repr(str(release))+').exists() and time.monotonic()<deadline:time.sleep(0.02)\n'
+                +'with Path('+repr(str(trace))+').open("a") as out:out.write(sys.argv[sys.argv.index("copyto")+2]+"\\n")\n')
+            fake.chmod(0o700);cfg['rclone']=str(fake);path=root/'worker.json';agent.atomic_json(path,cfg)
+            with (root/'log').open('w') as log:
+                process=subprocess.Popen([sys.executable,agent.__file__,'--config',str(path)],stdout=log,stderr=log,start_new_session=True)
+                try:
+                    deadline=time.monotonic()+5
+                    while not started.exists() and time.monotonic()<deadline:time.sleep(0.02)
+                    self.assertTrue(started.exists());process.terminate();time.sleep(0.15)
+                    self.assertIsNone(process.poll(),'SIGTERM interrupted the active transfer')
+                    release.touch();self.assertEqual(process.wait(timeout=5),0)
+                    self.assertEqual(trace.read_text().splitlines(),['cnc:CNC Workers/fleet/worker-01/a.txt'])
+                    self.assertTrue((source/'a.txt').is_file());self.assertTrue((source/'b.txt').is_file())
+                    self.assertEqual(list((root/'state').glob('upload-*')),[])
+                finally:
+                    if process.poll() is None:os.killpg(process.pid,signal.SIGKILL);process.wait()
+
+    def test_service_patch_rolls_back_managed_artifacts_if_unit_validation_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);old={};files={};script=drive.PATCH_SERVICE
+            for name in ['/opt/cnc-drive/worker_drive_agent.py','/etc/systemd/system/cnc-drive.service','/etc/systemd/system/cncdrive.slice']:
+                target=root/name.lstrip('/');target.parent.mkdir(parents=True,exist_ok=True)
+                if not name.endswith('.slice'):target.write_text('previous '+target.name);old[target]=target.read_text()
+                files[str(target)]={'content':'print("dummy")\n' if name.endswith('.py') else '[Unit]\nDescription=Dummy\n','mode':0o700 if name.endswith('.py') else 0o644}
+                script=script.replace(name,str(target))
+            script=script.replace('/etc/cnc-drive/backups',str(root/'backups'))
+            digests={name:hashlib.sha256(item['content'].encode()).hexdigest() for name,item in files.items()}
+            payload={'files':files,'sha256':hashlib.sha256(json.dumps(digests,sort_keys=True).encode()).hexdigest()}
+            calls=[]
+            def run(command,**kwargs):
+                calls.append(command)
+                if command[0]=='systemd-analyze':raise subprocess.CalledProcessError(1,command)
+                return subprocess.CompletedProcess(command,0,'','')
+            with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),patch.object(subprocess,'run',side_effect=run):
+                with self.assertRaises(subprocess.CalledProcessError):exec(compile(script,'dummy-service-install','exec'),{})
+            for path,value in old.items():self.assertEqual(path.read_text(),value)
+            self.assertFalse((root/'etc/systemd/system/cncdrive.slice').exists())
+            self.assertIn(['systemctl','restart','cnc-drive.service'],calls)
 
     def test_partial_json_keeps_last_good_configuration(self):
         with tempfile.TemporaryDirectory() as d:
