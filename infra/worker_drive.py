@@ -250,6 +250,8 @@ from pathlib import Path
 p=json.load(sys.stdin);q=Path('/etc/cnc-drive/worker.json')
 if q.is_symlink() or q.parent.is_symlink():raise RuntimeError('Symlink configuration refused')
 old=json.loads(q.read_text());old.update(p['watch'])
+if p.get('worker_alias'):old['worker_alias']=p['worker_alias']
+if p.get('workers'):old['workers']=p['workers']
 content=json.dumps(old).encode()
 backup=q.parent/'backups'/('watch-'+str(time.time_ns()))
 backup.mkdir(parents=True,mode=0o700);shutil.copy2(q,backup/q.name)
@@ -323,7 +325,9 @@ with tempfile.TemporaryDirectory(prefix='cnc-drive-dummy-google-',dir='/var/lib/
 def update_existing(inventory, script, payload, success_key):
     def update(worker):
         try:
-            response=subprocess.run(['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(payload),capture_output=True,text=True,timeout=180 if success_key=='verified' else 120,env=environment(inventory))
+            worker_payload=dict(payload)
+            if success_key=='applied':worker_payload.update(worker_alias=worker['alias'],workers=sorted(w['alias'] for w in inventory['workers']))
+            response=subprocess.run(['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(worker_payload),capture_output=True,text=True,timeout=180 if success_key=='verified' else 120,env=environment(inventory))
             if response.returncode:raise RuntimeError('SSH update failed')
             result=json.loads(response.stdout)
             if not result.get(success_key) or result.get('sha256')!=payload['sha256']:raise ValueError('Update verification failed')

@@ -172,11 +172,11 @@ class DriveTests(unittest.TestCase):
             original={'destination':'dummy-target','drive_folder_id':'DUMMY','rclone_config':'/dummy/credentials','unrelated':42}
             path.write_text(json.dumps(original))
             watch={'sources':[{'directory':str(root/'unopened-dummy'),'include':['*.txt']}],'combine':{'enabled':False}}
-            payload={'watch':watch,'sha256':hashlib.sha256(json.dumps(watch,sort_keys=True).encode()).hexdigest()}
+            payload={'watch':watch,'sha256':hashlib.sha256(json.dumps(watch,sort_keys=True).encode()).hexdigest(),'worker_alias':'dummy-worker-01','workers':['dummy-worker-01','dummy-worker-02']}
             script=drive.UPDATE_WATCH.replace('/etc/cnc-drive/worker.json',str(path))
             with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),contextlib.redirect_stdout(io.StringIO()) as out:exec(compile(script,'dummy-settings','exec'),{})
             self.assertTrue(json.loads(out.getvalue())['applied'])
-            self.assertEqual(json.loads(path.read_text()),dict(original,**watch))
+            self.assertEqual(json.loads(path.read_text()),dict(original,**watch,worker_alias='dummy-worker-01',workers=['dummy-worker-01','dummy-worker-02']))
             self.assertEqual(json.loads(next((root/'backups').glob('*/worker.json')).read_text()),original)
 
     def test_oauth_client_secret_is_written_as_rclone_string_option(self):
