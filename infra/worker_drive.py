@@ -2,11 +2,12 @@
 """One-time Google authorization and automatic rclone provisioning for workers."""
 import argparse, concurrent.futures, configparser, fcntl, hashlib, http.server, io, json, os, plistlib, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request, urllib.error, webbrowser
 from pathlib import Path
-from worker_fleet import SUPPORT, private_json, profile, remote, options, environment
+from worker_fleet import SUPPORT, private_json, profile, options, environment, bounded_command
 
 PROFILE=Path.home()/'Library/Application Support/CNC Manager/drive-oauth-profile.json'
 SETTINGS=SUPPORT/'drive.json'
 WATCH_SETTINGS=SUPPORT/'drive-watch.json'
+SSH_SETTINGS=SUPPORT/'drive-ssh.json'
 CALLBACK='http://localhost:8080/api/config/gdrive/callback'
 UNIT='''[Unit]
 Description=CNC worker independent Google Drive uploader
@@ -31,6 +32,31 @@ ReadWritePaths=/etc/cnc-drive /var/lib/cnc-drive
 [Install]
 WantedBy=multi-user.target
 '''
+
+
+def drive_options(inventory, worker):
+    """Route Drive operations through the saved jump host, except the host itself."""
+    base=[value.replace('ConnectTimeout=8','ConnectTimeout=30') for value in options(inventory)]
+    saved=json.loads(SSH_SETTINGS.read_text()) if SSH_SETTINGS.exists() else {}
+    jump=saved.get('jump_host') if saved.get('fleet_id')==inventory.get('fleet_id') else None
+    if jump:
+        if jump not in {w['alias'] for w in inventory['workers']}:raise ValueError('Saved Drive jump host is not in this fleet')
+        if jump!=worker['alias']:
+            proxy=shlex.join(['ssh',*base,'-W','[%h]:%p',jump])
+            return [*base,'-o','ProxyCommand='+proxy]
+    return base
+
+
+def set_jump_host(inventory, alias):
+    if alias!='none' and alias not in {w['alias'] for w in inventory['workers']}:raise ValueError('Choose a worker alias in this fleet, or none')
+    private_json(SSH_SETTINGS,{'fleet_id':inventory.get('fleet_id'),'jump_host':None if alias=='none' else alias})
+    print('Drive SSH jump host: '+alias,flush=True)
+
+
+def drive_remote(inventory, worker, command, timeout=30):
+    code,out,error=bounded_command(['ssh',*drive_options(inventory,worker),worker['alias'],command],timeout,environment(inventory))
+    if code:raise RuntimeError('Drive SSH exit '+str(code)+': '+(error.strip() or out.strip() or 'command failed')[-2000:])
+    return out.strip()
 
 
 def google_request(url, data=None):
@@ -136,7 +162,7 @@ def deploy(inventory, credentials=None, folder_id=None, update_watch=False):
     combiner=Path(__file__).with_name('worker_drive_combine.py').read_text()
     def install(worker):
         payload={'agent':agent,'combiner':combiner,'unit':UNIT,'settings':worker_settings(inventory,worker,folder_id),'credentials':credentials,'update_watch':update_watch}
-        command=['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(INSTALL)]
+        command=['ssh',*drive_options(inventory,worker),worker['alias'],'python3 -c '+shlex.quote(INSTALL)]
         try:
             result=subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,timeout=600,env=environment(inventory))
             if result.returncode:return worker['alias'],{'installed':False,'error':'Worker installation failed (exit '+str(result.returncode)+'); retry setup or check SSH and apt connectivity'}
@@ -327,7 +353,7 @@ def update_existing(inventory, script, payload, success_key):
         try:
             worker_payload=dict(payload)
             if success_key=='applied':worker_payload.update(worker_alias=worker['alias'],workers=sorted(w['alias'] for w in inventory['workers']))
-            response=subprocess.run(['ssh',*options(inventory),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(worker_payload),capture_output=True,text=True,timeout=180 if success_key=='verified' else 120,env=environment(inventory))
+            response=subprocess.run(['ssh',*drive_options(inventory,worker),worker['alias'],'python3 -c '+shlex.quote(script)],input=json.dumps(worker_payload),capture_output=True,text=True,timeout=180 if success_key=='verified' else 120,env=environment(inventory))
             if response.returncode:raise RuntimeError('SSH update failed')
             result=json.loads(response.stdout)
             if not result.get(success_key) or result.get('sha256')!=payload['sha256']:raise ValueError('Update verification failed')
@@ -381,11 +407,14 @@ def apply_watch(inventory, watch):
     return result
 
 
-def watch_settings(inventory, path, apply=None, sleep=time.sleep, inventory_loader=None):
+def watch_settings(inventory, path, apply=None, sleep=time.sleep, inventory_loader=None, skip_initial=False):
     """Poll only the settings JSON; never open any configured source folder."""
     from worker_drive_watch import load
     apply=apply or apply_watch
     last=None;pending=None;retry_at=0
+    if skip_initial:
+        try:last=json.dumps(load(path),sort_keys=True)
+        except (OSError,ValueError):pass
     while True:
         try:
             watch=load(path)
@@ -404,7 +433,7 @@ def watch_settings(inventory, path, apply=None, sleep=time.sleep, inventory_load
         sleep(2)
 
 
-def install_settings_watcher(path, profile_path):
+def install_settings_watcher(path, profile_path, preserve_remote=False):
     if sys.platform!='darwin':return
     label='com.cnc.workers-drive-settings'
     target=Path.home()/'Library/LaunchAgents'/(label+'.plist')
@@ -415,6 +444,7 @@ def install_settings_watcher(path, profile_path):
     if log.is_symlink():raise ValueError('Symlink watcher log refused')
     fd=os.open(log,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600);os.fchmod(fd,0o600);os.close(fd)
     definition={'Label':label,'ProgramArguments':[sys.executable,str(Path(__file__).resolve()),'watch','--watch-file',str(Path(path).resolve()),'--profile',str(Path(profile_path).resolve())],'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':10,'StandardOutPath':str(log),'StandardErrorPath':str(log),'Umask':0o077}
+    if preserve_remote:definition['ProgramArguments'].append('--skip-initial-apply')
     data=plistlib.dumps(definition)
     domain='gui/'+str(os.getuid())
     # Reuse an identical running service; a path/interpreter change replaces it.
@@ -496,14 +526,19 @@ def authorize(profile_path,inventory):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch','repair-credentials','verify-drive-dummy','patch-combiner']);parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['setup','connect','status','configure','patch','watch','install-watch','repair-credentials','verify-drive-dummy','patch-combiner','set-jump-host']);parser.add_argument('--skip-initial-apply',action='store_true');parser.add_argument('--jump-host');parser.add_argument('--watch-file',type=Path);parser.add_argument('--apply',action='store_true');parser.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');parser.add_argument('--google-profile',type=Path,default=PROFILE);args=parser.parse_args();inventory=profile(args.profile)
+    if args.action=='set-jump-host':
+        if not args.jump_host:raise ValueError('Choose --jump-host WORKER_ALIAS, or none')
+        set_jump_host(inventory,args.jump_host)
+        if args.watch_file:install_settings_watcher(args.watch_file,args.profile,preserve_remote=True)
+        return
     if args.action=='patch':patch_agent(inventory);return
     if args.action=='patch-combiner':patch_combiner(inventory);return
     if args.action=='repair-credentials':repair_credentials(inventory);return
     if args.action=='verify-drive-dummy':verify_drive_dummy(inventory);return
     if args.action in ('watch','install-watch'):
         if not args.watch_file:raise ValueError('Choose a JSON watch file with --watch-file')
-        if args.action=='watch':watch_settings(inventory,args.watch_file,inventory_loader=lambda:profile(args.profile))
+        if args.action=='watch':watch_settings(inventory,args.watch_file,inventory_loader=lambda:profile(args.profile),skip_initial=args.skip_initial_apply)
         else:install_settings_watcher(args.watch_file,args.profile)
         return
     if args.action=='configure':
@@ -521,7 +556,7 @@ def main():
         return
     if args.action=='status':
         for worker in inventory['workers']:
-            try:print(worker['alias']+': '+remote(inventory,worker,"cat /var/lib/cnc-drive/status.json"))
+            try:print(worker['alias']+': '+drive_remote(inventory,worker,"cat /var/lib/cnc-drive/status.json"))
             except RuntimeError:print(worker['alias']+': service status unavailable')
         return
     private_json(SETTINGS,{'enabled':True,'profile':str(args.google_profile)})

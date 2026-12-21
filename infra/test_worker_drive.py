@@ -1,4 +1,4 @@
-import configparser, contextlib, hashlib, io, json, os, subprocess, sys, tempfile, time, unittest
+import configparser, contextlib, hashlib, io, json, os, shlex, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 import worker_drive as drive
@@ -9,6 +9,41 @@ class DriveTests(unittest.TestCase):
         # Never let worker_settings consult the owner's real defaults.
         self.private=tempfile.TemporaryDirectory();self.addCleanup(self.private.cleanup)
         patcher=patch.object(drive,'WATCH_SETTINGS',Path(self.private.name)/'watch.json');patcher.start();self.addCleanup(patcher.stop)
+        ssh=patch.object(drive,'SSH_SETTINGS',Path(self.private.name)/'drive-ssh.json');ssh.start();self.addCleanup(ssh.stop)
+
+    def test_drive_jump_routes_target_but_not_jump_host_and_keeps_host_checks(self):
+        inventory={'fleet_id':'dummy-fleet','ssh_config':'/dummy path/ssh_config','workers':[{'alias':'worker-01'},{'alias':'worker-02'}]}
+        with contextlib.redirect_stdout(io.StringIO()):drive.set_jump_host(inventory,'worker-02')
+        target=drive.drive_options(inventory,inventory['workers'][0])
+        proxy=next(x.partition('=')[2] for x in target if x.startswith('ProxyCommand='))
+        command=shlex.split(proxy)
+        self.assertEqual(command[command.index('-F')+1],'/dummy path/ssh_config')
+        self.assertEqual(command[-3:],['-W','[%h]:%p','worker-02'])
+        self.assertIn('StrictHostKeyChecking=yes',command);self.assertIn('StrictHostKeyChecking=yes',target)
+        self.assertIn('ConnectTimeout=30',target)
+        self.assertFalse(any(x.startswith('ProxyCommand=') for x in drive.drive_options(inventory,inventory['workers'][1])))
+        newer=dict(inventory,fleet_id='another-fleet')
+        self.assertFalse(any(x.startswith('ProxyCommand=') for x in drive.drive_options(newer,newer['workers'][0])))
+
+    def test_drive_jump_can_be_disabled_and_rejects_unknown_worker(self):
+        inventory={'fleet_id':'dummy-fleet','ssh_config':'/dummy/config','workers':[{'alias':'worker-01'}]}
+        with self.assertRaises(ValueError):drive.set_jump_host(inventory,'unknown')
+        with contextlib.redirect_stdout(io.StringIO()):drive.set_jump_host(inventory,'none')
+        self.assertFalse(any(x.startswith('ProxyCommand=') for x in drive.drive_options(inventory,inventory['workers'][0])))
+
+    def test_watcher_route_reload_preserves_remote_edits_until_next_json_save(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'watch.json';spec={'sources':[{'directory':str(Path(d)/'unopened'),'include':['*.txt']}]}
+            path.write_text(json.dumps(spec));calls=[];polls=[0]
+            def sleep(seconds):
+                polls[0]+=1
+                if polls[0]==1:
+                    spec['sources'][0]['include']=['next-*.txt'];path.write_text(json.dumps(spec))
+                if polls[0]==3:raise StopIteration()
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(StopIteration):drive.watch_settings({},path,lambda inventory,watch:calls.append(watch),sleep,skip_initial=True)
+            self.assertEqual(len(calls),1)
+            self.assertEqual(calls[0]['sources'][0]['include'],['next-*.txt'])
     def fixture(self,root):
         source=root/'files';source.mkdir();(source/'wordpress.txt').write_text('https://example.com/\n');os.utime(source/'wordpress.txt',(time.time()-10,)*2)
         state=root/'state';state.mkdir();conf=root/'rclone.conf';conf.write_text('fixture')

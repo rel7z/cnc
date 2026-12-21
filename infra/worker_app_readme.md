@@ -191,3 +191,22 @@ meskipun belum ada input; sources dan file asli tetap dipertahankan.
 Perbaikan kode combiner pada fleet yang sudah ada dapat diterapkan tanpa
 provisioning dengan `python3 infra/worker_drive.py patch-combiner`; backup kode
 dan checksum tersimpan privat di Application Support/CNC Workers.
+
+## Jump host untuk Drive
+
+Jika SSH langsung ke worker tidak stabil, gunakan worker yang masih terhubung:
+
+```sh
+python3 infra/worker_drive.py set-jump-host --jump-host cnc-worker-02 --watch-file cnc-drive-settings.json
+```
+
+Installer, patch, penerapan settings, dan status Drive memakai rute SSH ini.
+Jump host sendiri tetap diakses langsung sehingga tidak terjadi rekursi. Host key
+kedua koneksi tetap diverifikasi. Pengaturan privat disimpan di Application
+Support/CNC Workers/drive-ssh.json, terikat fleet_id dan bertahan saat pembaruan
+worker/aplikasi. Kredensial tidak ditulis di argumen atau repository. Untuk
+menonaktifkan: `python3 infra/worker_drive.py set-jump-host --jump-host none`.
+Monitoring dan provisioning worker tetap memakai koneksi yang sudah ada.
+Dengan --watch-file, watcher Mac dimuat ulang memakai rute baru tanpa menerapkan
+ulang JSON pada startup, sehingga edit langsung di server dipertahankan. Edit
+JSON Desktop berikutnya tetap diterapkan otomatis seperti biasa.
