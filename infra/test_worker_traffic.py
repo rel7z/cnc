@@ -6,6 +6,24 @@ import worker_snmp as snmp
 from worker_traffic_sample import counters
 
 class TrafficTests(unittest.TestCase):
+ def test_login_service_recovers_from_transient_bootstrap_failure(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);attempts=[]
+   def run(args,**kwargs):
+    if 'bootstrap' in args:
+     attempts.append(args);return subprocess.CompletedProcess(args,5 if len(attempts)==1 else 0,'','')
+    return subprocess.CompletedProcess(args,0,'','')
+   with patch.object(traffic.sys,'platform','darwin'),patch.object(traffic,'SUPPORT',root),patch.object(traffic,'AGENT',root/'agent.plist'),patch.object(traffic,'healthy',return_value=None),patch.object(traffic,'loaded',return_value=False),patch.object(traffic.subprocess,'run',side_effect=run),patch.object(traffic.time,'sleep'):
+    traffic.install_agent(types.SimpleNamespace(profile=root/'workers.json',port=8765))
+   self.assertEqual(len(attempts),2);self.assertTrue((root/'agent.plist').is_file())
+ def test_snmp_falls_back_to_authenticated_tcp_and_reuses_it(self):
+  sample={'t':1,'rx':10,'tx':20,'interface':'eth0'};calls=[]
+  def run(args,**kwargs):
+   calls.append(args);self.assertIn('authPriv',args);self.assertIn('SHA-256',args);self.assertIn('AES',args)
+   return subprocess.CompletedProcess(args,1,'','Timeout') if args[-2].startswith('udp:') else subprocess.CompletedProcess(args,0,json.dumps(sample).encode().hex(),'')
+  with patch.object(snmp,'_TRANSPORT',{}),patch.object(snmp,'binary',return_value='dummy-snmpget'),patch.object(snmp.subprocess,'run',side_effect=run):
+   self.assertEqual(snmp.query({'address':'192.0.2.1'}),sample);self.assertEqual(snmp.query({'address':'192.0.2.1'}),sample)
+  self.assertEqual([x[-2].split(':')[0] for x in calls],['udp','tcp','tcp'])
  def test_snmp_client_failed_replace_keeps_last_good_private_configuration(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);path=root/'snmp.conf';path.write_text('last-good')

@@ -155,7 +155,15 @@ def install_agent(args):
  fd,name=tempfile.mkstemp(prefix='.traffic-agent-',dir=AGENT.parent)
  with os.fdopen(fd,'wb') as out:plistlib.dump(body,out)
  os.chmod(name,0o600);os.replace(name,AGENT)
- subprocess.run(['launchctl','bootstrap','gui/'+str(os.getuid()),str(AGENT)],check=True,capture_output=True)
+ domain='gui/'+str(os.getuid())
+ subprocess.run(['launchctl','enable',domain+'/'+LABEL],check=True,capture_output=True)
+ for attempt in range(40):
+  result=subprocess.run(['launchctl','bootstrap',domain,str(AGENT)],capture_output=True)
+  if result.returncode==0:return
+  if loaded():
+   subprocess.run(['launchctl','kickstart','-k',domain+'/'+LABEL],check=True,capture_output=True);return
+  time.sleep(0.25)
+ raise RuntimeError('Traffic login service could not start; previous configuration backup was retained')
 
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['start','serve','stop','install'],default='start',nargs='?');p.add_argument('--profile',type=Path,default=SUPPORT/'workers.json');p.add_argument('--port',type=int,default=8765);p.add_argument('--instance',default=uuid.uuid4().hex);p.add_argument('--no-browser',action='store_true');args=p.parse_args()

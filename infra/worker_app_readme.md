@@ -7,6 +7,13 @@ Drive, dan combine hasil. Semua file program ada dalam satu folder.
 2. Edit **cnc-drive-settings.json** untuk folder/file yang dipantau dan combine.
 3. Klik dua kali **Deploy.command**, atau buka **CNC Workers.command**.
 
+Satu alur deploy otomatis membuat VPS, memasang Drive beserta proteksi systemd,
+memverifikasi upload/readback dummy, memasang SNMPv3, dan memuat dashboard Mac.
+Ready hanya dicetak setelah seluruh worker mengirim metrik live. Patch/proteksi
+tidak perlu dijalankan manual. SNMP mencoba TCP otomatis jika UDP timeout; kedua
+transport tetap memakai authPriv SHA-256/AES. Layanan login Mac dicoba ulang jika
+bootstrap launchd sementara belum siap.
+
 **Apply-Settings.command** menerapkan JSON folder/combine ke worker yang sudah
 ada. **Deploy.command** melakukan provisioning dan menerapkan JSON yang sama.
 Setelah Apply-Settings atau Deploy berhasil, watcher login Mac menerapkan perubahan
@@ -161,7 +168,7 @@ sedang dipakai. Membuka launcher lagi memakai proses yang sudah berjalan.
 
 Monitoring dipasang otomatis pada deploy berikutnya (`monitoring` default true
 pada `deploy.json`). Agent memakai satu service `snmpd` per worker, enabled saat
-boot, restart otomatis, SNMPv3 SHA-256/AES authPriv read-only di UDP 161. Password
+boot, restart otomatis, SNMPv3 SHA-256/AES authPriv read-only di UDP/TCP 161. Password
 monitoring acak disimpan privat di application support, bukan Git atau UI.
 SNMP v1/v2 community tidak dipasang. Trafik live dibaca dari counter interface
 rute default melalui satu sampler read-only; cache sampler satu detik.
@@ -175,7 +182,7 @@ python3 infra/worker_traffic.py stop          # stop Mac UI, leave VPS agents on
 
 Mac memantau lewat SNMP langsung, tanpa tunnel atau sesi SSH terus-menerus.
 SSH hanya dipakai saat memasang agent. Jika ada firewall provider tambahan,
-UDP 161 harus dapat dicapai dari Mac. Kredensial SNMPv3 tetap diperlukan untuk
+UDP/TCP 161 harus dapat dicapai dari Mac. Kredensial SNMPv3 tetap diperlukan untuk
 membaca metrics. Service dan antrean kerja lain tidak direstart oleh installer.
 
 RX adalah data masuk ke VPS; TX adalah data keluar. Angka mencakup seluruh

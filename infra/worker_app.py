@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Self-contained Desktop entry point for CNC Workers."""
-import argparse, getpass, json, os, re, shutil, subprocess, sys
+import argparse, getpass, json, os, re, shutil, subprocess, sys, time, types, urllib.request
 from pathlib import Path
 from worker_fleet import SUPPORT, private_json
 from worker_drive_watch import load as load_watch
@@ -83,11 +83,31 @@ def deploy(path,dry_run=False):
     state=cloud.provision(cloud.DigitalOcean(token),Path(plan['state_file']),key,plan['count'],plan['region'],plan['size'],monitoring=False)
     if plan['drive']:
         drive.restore_if_enabled(profile(SUPPORT/'workers.json'),update_watch=True)
+        drive.protect_service(profile(SUPPORT/'workers.json'))
+        drive.verify_drive_dummy(profile(SUPPORT/'workers.json'))
         drive.install_settings_watcher(plan['watch_file'],SUPPORT/'workers.json')
     if plan['monitoring']:
         from worker_snmp import install_fleet
         install_fleet(profile(SUPPORT/'workers.json'))
+        monitoring_ready(profile(SUPPORT/'workers.json'))
     print('Ready: '+str(len(state['nodes']))+' workers. Termius/SecureCRT exports are in Downloads/CNC Workers.',flush=True)
+
+
+def monitoring_ready(inventory):
+    from worker_traffic import install_agent,healthy
+    install_agent(types.SimpleNamespace(profile=SUPPORT/'workers.json',port=8765))
+    expected={w['alias']:w['address'] for w in inventory['workers']}
+    deadline=time.monotonic()+40
+    while time.monotonic()<deadline:
+        state=healthy()
+        if state:
+            try:
+                with urllib.request.urlopen(state['url']+'api/traffic',timeout=3) as response:data=json.load(response)
+                current={w['alias']:w['address'] for w in data['workers']}
+                if current==expected and data['aggregate']['online']==len(expected):return
+            except (OSError,ValueError,KeyError):pass
+        time.sleep(1)
+    raise RuntimeError('Workers installed; dashboard has not verified all live SNMP counters yet')
 
 
 def call(script,*args):

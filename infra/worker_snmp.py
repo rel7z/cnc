@@ -44,16 +44,28 @@ def ensure_client():
     client_config()
 
 
+_TRANSPORT={}
+
+
 def query(worker):
     env=dict(os.environ,SNMPCONFPATH=str(CLIENT),MIBS='')
-    args=[binary(),'-v','3','-l','authPriv','-a','SHA-256','-x','AES','-t','2','-r','1','-Oqvx','udp:'+worker['address']+':161',OID]
-    result=subprocess.run(args,capture_output=True,text=True,timeout=7,env=env)
-    if result.returncode:
-        text=result.stderr.lower()
-        reason='SNMP authentication failed' if any(t in text for t in ['authentication','unknown user','decryption']) else 'SNMP timeout' if 'timeout' in text else 'SNMP unavailable'
-        raise RuntimeError(reason)
-    try:return json.loads(bytes.fromhex(result.stdout.strip().strip('"')).decode())
-    except (ValueError,UnicodeError):raise RuntimeError('Invalid SNMP metrics response') from None
+    protocols=['tcp','udp'] if _TRANSPORT.get(worker['address'])=='tcp' else ['udp','tcp']
+    reason='SNMP unavailable'
+    for protocol in protocols:
+        args=[binary(),'-v','3','-l','authPriv','-a','SHA-256','-x','AES','-t','2','-r','1','-Oqvx',protocol+':'+worker['address']+':161',OID]
+        try:result=subprocess.run(args,capture_output=True,text=True,timeout=7,env=env)
+        except subprocess.TimeoutExpired:reason='SNMP timeout';continue
+        if result.returncode:
+            text=result.stderr.lower()
+            if any(t in text for t in ['authentication','unknown user','decryption']):raise RuntimeError('SNMP authentication failed')
+            reason='SNMP timeout' if 'timeout' in text else 'SNMP unavailable'
+            continue
+        try:sample=json.loads(bytes.fromhex(result.stdout.strip().strip('"')).decode())
+        except (ValueError,UnicodeError):raise RuntimeError('Invalid SNMP metrics response') from None
+        _TRANSPORT[worker['address']]=protocol
+        return sample
+    _TRANSPORT.pop(worker['address'],None)
+    raise RuntimeError(reason)
 
 
 INSTALL=r'''import json,os,pwd,shutil,subprocess,tempfile,time
@@ -79,7 +91,7 @@ def install(path,body,mode=0o600):
  with os.fdopen(fd,'w') as out:out.write(body);out.flush();os.fsync(out.fileno())
  os.chmod(name,mode);os.replace(name,path)
 install('/opt/cnc-monitor/traffic_sample.py',p['sample'],0o755)
-config='agentaddress udp:0.0.0.0:161\nview cncTraffic included .1.3.6.1.2.1.1.3\nview cncTraffic included .1.3.6.1.2.1.31.1.1\nview cncTraffic included '+p['oid']+'\nrouser '+s['username']+' priv -V cncTraffic\nextend -cacheTime 1 cncTraffic /usr/bin/python3 /opt/cnc-monitor/traffic_sample.py\n'
+config='agentaddress udp:0.0.0.0:161,tcp:0.0.0.0:161\nview cncTraffic included .1.3.6.1.2.1.1.3\nview cncTraffic included .1.3.6.1.2.1.31.1.1\nview cncTraffic included '+p['oid']+'\nrouser '+s['username']+' priv -V cncTraffic\nextend -cacheTime 1 cncTraffic /usr/bin/python3 /opt/cnc-monitor/traffic_sample.py\n'
 # One managed SNMP service, encrypted read-only access; no v1/v2 communities.
 subprocess.run(['systemctl','stop','snmpd'],check=True)
 install('/etc/snmp/snmpd.conf',config,0o644)
@@ -94,7 +106,8 @@ subprocess.run(['systemctl','enable','snmpd'],check=True,stdout=subprocess.DEVNU
 subprocess.run(['systemctl','restart','snmpd'],check=True)
 if shutil.which('ufw'):
  status=subprocess.run(['ufw','status'],capture_output=True,text=True)
- if 'Status: active' in status.stdout:subprocess.run(['ufw','allow','161/udp'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ if 'Status: active' in status.stdout:
+  for port in ['161/udp','161/tcp']:subprocess.run(['ufw','allow',port],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 info={'generation':s['generation'],'installed':True,'service':subprocess.check_output(['systemctl','is-active','snmpd'],text=True).strip()}
 install(marker,json.dumps(info));print(json.dumps(info))
 '''
