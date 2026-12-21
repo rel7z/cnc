@@ -5,6 +5,7 @@ import worker_app as app
 import worker_drive as drive
 import worker_fleet as fleet
 import worker_fleet_do as cloud
+import worker_snmp as snmp
 import package_workers as package
 
 class AppTests(unittest.TestCase):
@@ -27,8 +28,10 @@ class AppTests(unittest.TestCase):
     def test_deploy_applies_project_watch_settings_and_restores_drive(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);config=self.config(root,3);private=root/'private';private.mkdir();google=root/'google.json';google.write_text('{}');settings=private/'drive.json';settings.write_text(json.dumps({'profile':str(google)}))
-            with patch.object(app,'SUPPORT',private),patch.object(drive,'SETTINGS',settings),patch.object(drive,'WATCH_SETTINGS',private/'watch.json'),patch.object(drive,'refresh') as refresh,patch.object(app.shutil,'which',return_value='/usr/bin/rclone'),patch.object(app,'ensure_token',return_value=root/'token'),patch.object(app,'ssh_key',return_value=root/'key'),patch.object(cloud,'DigitalOcean') as api,patch.object(cloud,'provision',return_value={'nodes':[{}, {}, {}]}) as provision,patch.object(fleet,'profile',return_value={'workers':[]}),patch.object(drive,'restore_if_enabled') as restore,patch.object(drive,'install_settings_watcher') as install_watcher,contextlib.redirect_stdout(io.StringIO()):
+            data=json.loads(config.read_text());data['monitoring']=True;config.write_text(json.dumps(data));events=[]
+            with patch.object(app,'SUPPORT',private),patch.object(drive,'SETTINGS',settings),patch.object(drive,'WATCH_SETTINGS',private/'watch.json'),patch.object(drive,'refresh') as refresh,patch.object(app.shutil,'which',return_value='/usr/bin/rclone'),patch.object(app,'ensure_token',return_value=root/'token'),patch.object(app,'ssh_key',return_value=root/'key'),patch.object(cloud,'DigitalOcean') as api,patch.object(cloud,'provision',return_value={'nodes':[{}, {}, {}]}) as provision,patch.object(fleet,'profile',return_value={'workers':[]}),patch.object(drive,'restore_if_enabled',side_effect=lambda *a,**k:events.append('drive')) as restore,patch.object(snmp,'ensure_client'),patch.object(snmp,'install_fleet',side_effect=lambda *a,**k:events.append('snmp')) as monitoring,patch.object(drive,'install_settings_watcher') as install_watcher,contextlib.redirect_stdout(io.StringIO()):
                 app.deploy(config)
+            self.assertEqual(events,['drive','snmp']);self.assertFalse(provision.call_args.kwargs['monitoring']);monitoring.assert_called_once_with({'workers':[]})
             install_watcher.assert_called_once_with(str((root/'watch.json').resolve()),private/'workers.json')
             refresh.assert_called_once();self.assertEqual(provision.call_args.args[3:],(3,'sgp1','s-4vcpu-8gb'));restore.assert_called_once_with({'workers':[]},update_watch=True)
             self.assertEqual(json.loads((private/'watch.json').read_text())['sources'][0]['directory'],'/root/hasil')

@@ -243,3 +243,6 @@ Pemulihan: file sumber yang hilang/tidak terbaca dicatat sebagai source_unavaila
 dan file berikutnya tetap diproses. Konfigurasi client SNMP ditulis atomik dengan
 mode 0600. Layanan SNMP restart otomatis tanpa batas start-rate, termasuk setelah
 OOM, dan menunggu network-online. SNMPv3 authPriv SHA-256/AES tetap wajib.
+
+Pada deploy, Drive dipasang sebelum verifikasi SNMP agar timeout monitoring tidak
+menghalangi pemulihan Drive. Status ready tetap menunggu pemeriksaan monitoring.
