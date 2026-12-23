@@ -253,3 +253,9 @@ OOM, dan menunggu network-online. SNMPv3 authPriv SHA-256/AES tetap wajib.
 
 Pada deploy, Drive dipasang sebelum verifikasi SNMP agar timeout monitoring tidak
 menghalangi pemulihan Drive. Status ready tetap menunggu pemeriksaan monitoring.
+
+Runtime dashboard dipasang otomatis ke Application Support/CNC Workers/traffic-runtime/
+dengan versi berbasis isi. LaunchAgent memakai salinan mandiri ini sehingga penghapusan
+folder distribusi Desktop tidak memutus halaman atau startup berikutnya. HTML dimuat
+sekali ke memori; /health mengembalikan 503 jika aset tidak tersedia saat startup.
+Versi runtime sebelumnya tetap disimpan untuk rollback.

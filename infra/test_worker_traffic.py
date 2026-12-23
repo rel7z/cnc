@@ -1,4 +1,4 @@
-import json, math, shutil, subprocess, socket, tempfile, threading, time, types, unittest, urllib.error, urllib.request
+import json, math, plistlib, shutil, subprocess, socket, tempfile, threading, time, types, unittest, urllib.error, urllib.request
 from pathlib import Path
 from unittest.mock import patch
 import worker_traffic as traffic
@@ -16,6 +16,28 @@ class TrafficTests(unittest.TestCase):
    with patch.object(traffic.sys,'platform','darwin'),patch.object(traffic,'SUPPORT',root),patch.object(traffic,'AGENT',root/'agent.plist'),patch.object(traffic,'healthy',return_value=None),patch.object(traffic,'loaded',return_value=False),patch.object(traffic.subprocess,'run',side_effect=run),patch.object(traffic.time,'sleep'):
     traffic.install_agent(types.SimpleNamespace(profile=root/'workers.json',port=8765))
    self.assertEqual(len(attempts),2);self.assertTrue((root/'agent.plist').is_file())
+   args=plistlib.loads((root/'agent.plist').read_bytes())['ProgramArguments'];installed=Path(args[2])
+   self.assertTrue(installed.is_relative_to(root/'traffic-runtime'));self.assertTrue(installed.with_name('worker_traffic.html').is_file())
+
+ def test_missing_page_returns_http_503_instead_of_false_health(self):
+  t,_=self.tracker()
+  with patch.object(traffic.Path,'read_bytes',side_effect=FileNotFoundError('missing UI')):handler=traffic.handler(types.SimpleNamespace(traffic=t),'fixture')
+  server=traffic.bind_local(0,handler);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(server.server_port)
+  try:
+   for path in ['/','/health']:
+    with self.assertRaises(urllib.error.HTTPError) as e:urllib.request.urlopen(base+path)
+    self.assertEqual(e.exception.code,503);e.exception.close()
+  finally:server.shutdown();server.server_close()
+
+ def test_page_remains_available_if_asset_is_removed_after_startup(self):
+  t,_=self.tracker();page=b'<!doctype html><title>Traffic fixture</title>'
+  with patch.object(traffic.Path,'read_bytes',return_value=page):handler=traffic.handler(types.SimpleNamespace(traffic=t),'fixture')
+  server=traffic.bind_local(0,handler);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(server.server_port)
+  try:
+   with patch.object(traffic.Path,'read_bytes',side_effect=FileNotFoundError('source removed')):
+    with urllib.request.urlopen(base+'/') as response:self.assertEqual(response.read(),page)
+    with urllib.request.urlopen(base+'/health') as response:self.assertTrue(json.load(response)['assets_ready'])
+  finally:server.shutdown();server.server_close()
  def test_snmp_falls_back_to_authenticated_tcp_and_reuses_it(self):
   sample={'t':1,'rx':10,'tx':20,'interface':'eth0'};calls=[]
   def run(args,**kwargs):

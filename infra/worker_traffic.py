@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only traffic dashboard on the Mac, polled over encrypted SNMPv3."""
-import argparse, collections, math, fcntl, http.server, json, logging, logging.handlers, os, plistlib, selectors, shlex, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, uuid, webbrowser
+import argparse, collections, math, fcntl, hashlib, http.server, json, logging, logging.handlers, os, plistlib, selectors, shlex, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, uuid, webbrowser
 from pathlib import Path
 from worker_fleet import SUPPORT, profile, private_json
 
@@ -89,6 +89,8 @@ class Server(http.server.ThreadingHTTPServer):
  def handle_error(self,*unused):pass
 
 def handler(monitor,instance):
+ try:ui=Path(__file__).with_name('worker_traffic.html').read_bytes()
+ except OSError:ui=None
  class Handler(http.server.BaseHTTPRequestHandler):
   def log_message(self,*unused):pass
   def do_GET(self):
@@ -96,9 +98,11 @@ def handler(monitor,instance):
    if self.headers.get('Host') not in allowed or self.headers.get('Origin') and self.headers['Origin'] not in {'http://'+host for host in allowed}:
     self.send_error(403);return
    path=urllib.parse.urlsplit(self.path).path
-   if path=='/health':body=json.dumps({'application':APP,'instance':instance}).encode();content='application/json'
+   if path in ('/','/health') and ui is None:
+    self.send_error(503,'Dashboard assets are missing; reinstall the traffic runtime');return
+   if path=='/health':body=json.dumps({'application':APP,'instance':instance,'assets_ready':True}).encode();content='application/json'
    elif path=='/api/traffic':body=json.dumps(monitor.traffic.snapshot(),allow_nan=False).encode();content='application/json'
-   elif path=='/':body=Path(__file__).with_name('worker_traffic.html').read_bytes();content='text/html; charset=utf-8'
+   elif path=='/':body=ui;content='text/html; charset=utf-8'
    else:self.send_error(404);return
    self.send_response(200);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'");self.end_headers();self.wfile.write(body)
  return Handler
@@ -136,8 +140,34 @@ def loaded():
  return sys.platform=='darwin' and subprocess.run(['launchctl','print','gui/'+str(os.getuid())+'/'+LABEL],capture_output=True).returncode==0
 
 
+def install_runtime():
+ names=('worker_traffic.py','worker_traffic.html','worker_fleet.py','worker_snmp.py','worker_traffic_sample.py','worker_password.py','worker_askpass.py')
+ files={}
+ for name in names:
+  source=Path(__file__).with_name(name)
+  if source.is_symlink() or not source.is_file():raise RuntimeError('Missing traffic runtime source: '+name)
+  files[name]=source.read_bytes()
+ version=hashlib.sha256(json.dumps({name:hashlib.sha256(data).hexdigest() for name,data in files.items()},sort_keys=True).encode()).hexdigest()
+ base=SUPPORT/'traffic-runtime'
+ if base.is_symlink():raise RuntimeError('Symlink traffic runtime refused')
+ runtime=base/version
+ if runtime.is_symlink():raise RuntimeError('Symlink traffic runtime version refused')
+ runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
+ for name,data in files.items():
+  target=runtime/name
+  if target.is_symlink():raise RuntimeError('Symlink traffic runtime file refused')
+  if target.is_file() and target.read_bytes()==data:continue
+  fd,temporary=tempfile.mkstemp(prefix='.runtime-',dir=runtime)
+  try:
+   with os.fdopen(fd,'wb') as out:out.write(data);out.flush();os.fsync(out.fileno())
+   os.chmod(temporary,0o700 if name.endswith('.py') else 0o600);os.replace(temporary,target)
+  finally:Path(temporary).unlink(missing_ok=True)
+ return runtime
+
+
 def install_agent(args):
  if sys.platform!='darwin':raise RuntimeError('Automatic login service is available on macOS')
+ runtime=install_runtime()
  current=healthy()
  if loaded():subprocess.run(['launchctl','bootout','gui/'+str(os.getuid())+'/'+LABEL],capture_output=True,check=True)
  elif current:
@@ -149,7 +179,7 @@ def install_agent(args):
   else:raise RuntimeError('Previous UI process is still stopping')
  SUPPORT.mkdir(mode=0o700,parents=True,exist_ok=True);AGENT.parent.mkdir(parents=True,exist_ok=True)
  log=SUPPORT/'traffic-monitor.log';log.touch(mode=0o600,exist_ok=True);log.chmod(0o600)
- body={'Label':LABEL,'ProgramArguments':['/usr/bin/env','python3',str(Path(__file__).resolve()),'serve','--profile',str(args.profile),'--port',str(args.port)],'EnvironmentVariables':{'PATH':'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':5,'StandardOutPath':str(log),'StandardErrorPath':str(log)}
+ body={'Label':LABEL,'ProgramArguments':['/usr/bin/env','python3',str(runtime/'worker_traffic.py'),'serve','--profile',str(args.profile),'--port',str(args.port)],'EnvironmentVariables':{'PATH':'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':5,'StandardOutPath':str(log),'StandardErrorPath':str(log)}
  if AGENT.exists():
   backup=SUPPORT/('traffic-agent-before-'+str(time.time_ns())+'.plist');backup.write_bytes(AGENT.read_bytes());backup.chmod(0o600)
  fd,name=tempfile.mkstemp(prefix='.traffic-agent-',dir=AGENT.parent)
@@ -161,7 +191,8 @@ def install_agent(args):
   result=subprocess.run(['launchctl','bootstrap',domain,str(AGENT)],capture_output=True)
   if result.returncode==0:return
   if loaded():
-   subprocess.run(['launchctl','kickstart','-k',domain+'/'+LABEL],check=True,capture_output=True);return
+   restarted=subprocess.run(['launchctl','kickstart','-k',domain+'/'+LABEL],capture_output=True)
+   if restarted.returncode==0:return
   time.sleep(0.25)
  raise RuntimeError('Traffic login service could not start; previous configuration backup was retained')
 
